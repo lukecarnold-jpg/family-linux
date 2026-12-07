@@ -51,7 +51,7 @@ These are the configurations the project has been run on. Lower limits have not 
 
 | Item | Minimum | Recommended | Tested |
 |------|---------|-------------|--------|
-| Debian | 13 (trixie) stable, KDE Plasma desktop (installed by the ISO) | the current 13.x point release | 13.7.0 (netinst image, installed in VirtualBox) |
+| Debian | 13 (trixie) stable, KDE Plasma desktop (installed by the ISO) | the current 13.x point release | 13.8.0 (netinst image, installed in VirtualBox on 2026-12-07); 13.7.0 before that |
 | Architecture | amd64 or arm64 | arm64 on Apple silicon; amd64 on Intel or AMD PCs | arm64 in VirtualBox 7.2.20 on Apple silicon. amd64 is built and checked in CI; it has not been installed |
 | Firmware | UEFI | UEFI | UEFI |
 | Memory | 4 GB (not measured with Family Linux) | 8 GB for smooth use with several apps open | 4 GB (`MEMORY_MB` 4096) |
@@ -185,6 +185,7 @@ Implemented (prototype level):
 Status of the Debian base (see [DEV_HIST.md](DEV_HIST.md) for the checks and the open items):
 
 - An unattended install of Debian 13.7.0 with KDE Plasma (arm64 ISO, VirtualBox 7.2.20 on Apple silicon) completed. The first boot applied the policy with no warnings and the machine reached its login prompt.
+- Session 34: Debian 13.8 (released 2026-11-21). No code changes were needed: the build picks up the 13.8 image, the signing key is unchanged, the boot menus are identical to 13.7's, and every preseed package exists. A fresh unattended arm64 install in VirtualBox finished in 12 minutes (first boot 29 actions, no warnings). `family-ctl verify` passed every check; the child signed in to Plasma, Ctrl+Alt+T and Alt+F2 did nothing for the child, the parent's Ctrl+Alt+T opened Konsole, and a child's package install was refused. The guide's icon is on the parent's desktop.
 - Session 28: the web filter works with any browser, because it is network-level. Google Chrome (the most used browser) was installed and checked as a child: it opens confined, allowed and ECH sites load, blocked sites do not, and `chrome://policy` shows every managed setting. See `docs/web-filtering-guide.md`.
 - Session 30: the fixes from the full review (DEV_HIST Session 30). Checked on a fresh arm64 install in VirtualBox: `family-ctl verify` passes every check; the screen-time service runs and signed a child out at bedtime within a minute; GRUB starts without a password and keeps `grub.cfg` private; `/opt/family-linux` holds only the program; the confined profile refuses `python3`, `perl` and `systemd-run`; the new start-up paths are immutable and the sign-in re-lock runs before the session. A second install checked the sign-in hours check (a child's sign-in at bedtime was refused) and the sign-out at a daily limit, which now brings back the sign-in screen instead of leaving it black. Still to check in a VM: DEV_HIST open item 32.
 - Session 29: browsers from Debian's repositories. Chromium and Falkon work for a child after two profile fixes. GNOME Web (Epiphany) and other WebKit browsers do not start for a child; they fail closed. Chrome, Chromium and Firefox now have their proxy setting locked, and Firefox's `about:policies` shows the managed settings. Known limit, by decision: Falkon and Konqueror cannot be managed, so a child could set them to use a proxy that skips the filter. The parent guide has a disclaimer for them (DEV_HIST open item 28).
@@ -200,15 +201,14 @@ Not yet implemented, or not validated:
 - Installation to real hardware.
 - amd64 install: the ISO is built and checked in CI. A full install of the automated amd64 ISO passed in the `Debian install` workflow (QEMU) on PR #8. No interactive amd64 install has been done.
 - Anything that depends on the child's desktop session is only as tested as the VirtualBox run says.
-- The parent guide on the desktop is checked by unit tests only. A VM install has not yet confirmed that the file appears on the parent's desktop, opens in the browser, and cannot be opened by a child (DEV_HIST open item 37).
-- Terminal shortcut (Ctrl+Alt+T) for child accounts is expected to be blocked by hiding Konsole; not yet confirmed.
+- The parent guide on the desktop is checked by unit tests only. The Session 34 install showed it on the parent's desktop. Not yet checked: that it opens in the browser and that a child cannot open it (DEV_HIST open item 37).
 - CI: the `debian` job runs the tests and checks the package list in a Debian 13 container. The other Linux jobs run on Ubuntu runners.
 
-Repository status (checked with `gh` and `git fetch` on 2026-11-19):
+Repository status (checked with `gh` and `git fetch` on 2026-12-07):
 
-- Default branch: `main` at `3030b4c`. It includes PR #7 (`debian-kde`, the Debian rebuild from Session 25), PR #8 (`debian-kde`, merged as `cdd2ef7`: interactive ISO, appliance fixes, Sessions 26 to 28) and PR [#9](https://github.com/lukecarnold-jpg/family-linux/pull/9) (`debian-kde`, merged 2026-11-09: other browsers, the Session 30 review fixes and the CI fixes), and PR [#10](https://github.com/lukecarnold-jpg/family-linux/pull/10) (`debian-kde`, merged 2026-11-19 as `3030b4c`: starter sites chosen per child by age, the parent guide on the parent's desktop, the review fixes and a CI fix). CI passed on the PR #9 merge (run 42564767909) and on the PR #10 merge (run 44511609798). The scheduled `Debian install` workflow on `main` passed on 2026-11-16 (run 43848500874). CI runs on pushes to `main` and on pull requests into `main`.
-- Open pull requests: none.
-- Working branch: `debian-kde`. It has no commits that are not on `main`: PR #10 merged all of them. Before the next change on it, update it from `main`.
+- Default branch: `main` at `8ee1ead` (the merge of PR [#11](https://github.com/lukecarnold-jpg/family-linux/pull/11), README status, merged 2026-11-19; CI on that merge passed, run 44608114538). It includes PR #7 (`debian-kde`, the Debian rebuild from Session 25), PR #8 (`debian-kde`, merged as `cdd2ef7`: interactive ISO, appliance fixes, Sessions 26 to 28) and PR [#9](https://github.com/lukecarnold-jpg/family-linux/pull/9) (`debian-kde`, merged 2026-11-09: other browsers, the Session 30 review fixes and the CI fixes), and PR [#10](https://github.com/lukecarnold-jpg/family-linux/pull/10) (`debian-kde`, merged 2026-11-19 as `3030b4c`: starter sites chosen per child by age, the parent guide on the parent's desktop, the review fixes and a CI fix). CI passed on the PR #9 merge (run 42564767909) and on the PR #10 merge (run 44511609798). The scheduled `Debian install` workflow on `main` passed on 2026-11-30 (run 46421105584). CI runs on pushes to `main` and on pull requests into `main`.
+- Open pull requests: [#12](https://github.com/lukecarnold-jpg/family-linux/pull/12) (`docs/debian-13.8` into `main`: the Debian 13.8 check, documentation only).
+- Branches: `debian-kde` and `docs/readme-status-pr10` have no commits that are not on `main`. `docs/debian-13.8` has the Session 34 documentation commits, in PR #12.
 
 Design documents:
 

@@ -889,6 +889,27 @@ Not changed: the review's point that the Desktop folder name can differ in anoth
 
 **Checks.** Documentation only; no code or test changes. Committed on the branch `docs/readme-status-pr10` from `main`, so it goes through its own pull request and CI.
 
+## Session 34: Debian 13.8
+
+**Request.** Look for updates needed after new Debian releases, then install 13.8 in a VM.
+
+**Findings.** Debian 13.8 was released on 2026-11-21 (`dists/stable/Release`: Version 13.8, dated 2026-11-21). Forky (14) is not released. Nothing in the code needed to change:
+
+- `build-debian-iso.sh` reads the image name from `SHA512SUMS` and found `debian-13.8.0-arm64-netinst.iso` and `debian-13.8.0-amd64-netinst.iso`. `SHA512SUMS` for both architectures verifies against `config/keys/debian-cd-signing.gpg` (key `DF9B9C49EAA9298432589D76DA87E80D6294BE9B`, unchanged). Both images match their checksums.
+- The boot menus on the 13.8 images (amd64 `boot/grub/grub.cfg`, `isolinux/txt.cfg`, `gtk.cfg` and `isolinux.cfg`; arm64 `boot/grub/grub.cfg`) are byte-for-byte the same as the 13.7 fixtures in `tests/fixtures/`, so the fixtures were kept.
+- All 22 names (the preseed's `PACKAGES` and `task-kde-desktop`) are in the trixie `main` index for amd64 and arm64.
+- Versions in 13.8: Plasma 6.3.6, Python 3.13.5, kernel 6.12.117, AppArmor 4.1.0. Firefox ESR 153 has been in `trixie-security` since 2026-09-16, so the Session 30 and 32 VM checks already ran it. Chromium is at 156.
+
+**VM check** (VirtualBox 7.2.20, Apple silicon; VM `FL 13.8 Test`, removed afterwards; the `Family Linux Appliance` VM untouched). The arm64 automated ISO was built from `main` to the scratch folder with `OUTPUT_DIR`, test passwords from the environment, one child (`pre_teen`), time zone Australia/Melbourne. Settings as in `build-virtualbox-vm.sh`, without the appliance power-off.
+
+- The unattended install and the first boot took 12 minutes: "First-boot provisioning complete: 29 actions", no warnings in the serial log.
+- SDDM listed "Kid" and "Family Administrator", session Plasma (Wayland). The child signed in to Plasma with the Family wallpaper. KDE's Welcome Center opened at the child's first sign-in (Alt+F4 closed it, which also showed the keystrokes were arriving). Ctrl+Alt+T and Alt+F2 did nothing for the child.
+- The parent signed in; Ctrl+Alt+T opened Konsole; the parent guide's icon was on the desktop.
+- From the parent's Konsole (output sent to the serial log with `sudo sh -c '... > /dev/ttyAMA0'`): `/etc/debian_version` 13.8; kernel `6.12.117+deb13-arm64`; firefox-esr `153.8.0esr-1~deb13u1`; `family-ctl verify`: all 24 checks PASS, "All baseline checks passed". `runuser -u kid -- pkcon -y install cowsay`: "Failed to obtain authentication", exit 7, not installed. `resolvectl dns`: global 185.228.168.168 and 185.228.169.168.
+- `apt list --upgradable` showed nine security updates published after the image (krb5, zstd, shadow, kernel 6.12.118); unattended-upgrades is enabled and installs them.
+
+**Tests.** 358 passed, 5 skipped. Documentation only; no code or test changes.
+
 ## Open items, in priority order
 
 1. Watch for the intermittent `cloudflare.com` failure in later runs; the repeat loads in CI will show it if it returns (Session 12).
@@ -927,6 +948,6 @@ Not changed: the review's point that the Desktop folder name can differ in anoth
 34. Session 31: the starter lists in `models.py` (`STARTER_SITES`) are a first proposal. The parent should review them, in particular Wikipedia (not on the under-10 list), Britannica and Code.org (teen only). Changing a list means editing the code and the parent guide's table together.
 35. Session 31: the Family Controls app's Add child dialog has no starter-sites choice. Add a checkbox there if the parent wants one in the app as well as in the installer and `family-ctl`.
 36. Session 31: the change is committed and pushed as `c2ef96c` on `debian-kde`. It has no CI run until a pull request into `main` is open.
-37. Session 32: check in a VM that the guide appears on the parent's desktop, opens in the browser, has its Google links working, and that a child cannot open `/home/<parent>/Desktop/family-linux-parent-guide.html` (the parent's home is 0700).
+37. Session 32, partly answered in Session 34 (the guide's icon is on the parent's desktop): check in a VM that the guide appears on the parent's desktop, opens in the browser, has its Google links working, and that a child cannot open `/home/<parent>/Desktop/family-linux-parent-guide.html` (the parent's home is 0700).
 38. Session 32: the guide is a snapshot at installation. Starter-site changes made later are not reflected in it. Decide whether `family-ctl` should rewrite it.
 39. Session 32: the guide and the late command use `~/Desktop`. In another installer language, Debian's xdg-user-dirs can name the desktop folder differently, and then Plasma would not show the guide. Read the folder from `xdg-user-dir DESKTOP` at first boot, or check the language case in a VM.
