@@ -914,7 +914,7 @@ Not changed: the review's point that the Desktop folder name can differ in anoth
 
 **Request.** Commit the Session 34 documentation on a new branch, open a pull request, and merge it once CI passes; then a follow-up for the README status.
 
-**Change.** `docs/debian-13.8` (from `main`) held the Session 34 commits `c60a2ad` and `b980685`. PR #12: all eight CI checks passed, merged on 2026-12-07 as `87d5a1b`; CI on the merge passed (run 47746654422). The README status now gives `main` at `87d5a1b` and no open pull requests. This update is on `docs/readme-status-pr12` and goes through its own pull request.
+**Change.** `docs/debian-13.8` (from `main`) held the Session 34 commits `c60a2ad` and `b980685`. PR #12: all eight CI checks passed, merged on 2026-12-07 as `87d5a1b`; CI on the merge passed (run 47746654422). The README status now gives `main` at `87d5a1b` and no open pull requests. This update is on `docs/readme-status-pr12` and goes through its own pull request. PR #13 merged it on 2026-12-07 as `121afe6` (CI on the merge passed, run 47747458778). The merged branches `docs/readme-status-pr10`, `docs/debian-13.8` and `docs/readme-status-pr12` were then deleted locally and on GitHub, and the README branch list updated (branch `docs/readme-branches`).
 
 **Checks.** Documentation only; no code or test changes.
 
