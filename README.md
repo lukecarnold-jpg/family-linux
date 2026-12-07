@@ -207,8 +207,8 @@ Not yet implemented, or not validated:
 Repository status (checked with `gh` and `git fetch` on 2026-12-07):
 
 - Default branch: `main` at `8ee1ead` (the merge of PR [#11](https://github.com/lukecarnold-jpg/family-linux/pull/11), README status, merged 2026-11-19; CI on that merge passed, run 44608114538). It includes PR #7 (`debian-kde`, the Debian rebuild from Session 25), PR #8 (`debian-kde`, merged as `cdd2ef7`: interactive ISO, appliance fixes, Sessions 26 to 28) and PR [#9](https://github.com/lukecarnold-jpg/family-linux/pull/9) (`debian-kde`, merged 2026-11-09: other browsers, the Session 30 review fixes and the CI fixes), and PR [#10](https://github.com/lukecarnold-jpg/family-linux/pull/10) (`debian-kde`, merged 2026-11-19 as `3030b4c`: starter sites chosen per child by age, the parent guide on the parent's desktop, the review fixes and a CI fix). CI passed on the PR #9 merge (run 42564767909) and on the PR #10 merge (run 44511609798). The scheduled `Debian install` workflow on `main` passed on 2026-11-30 (run 46421105584). CI runs on pushes to `main` and on pull requests into `main`.
-- Open pull requests: none.
-- Branches: `debian-kde` and `docs/readme-status-pr10` have no commits that are not on `main`. The Session 34 documentation update (Debian 13.8) is not yet committed.
+- Open pull requests: [#12](https://github.com/lukecarnold-jpg/family-linux/pull/12) (`docs/debian-13.8` into `main`: the Debian 13.8 check, documentation only).
+- Branches: `debian-kde` and `docs/readme-status-pr10` have no commits that are not on `main`. `docs/debian-13.8` has the Session 34 documentation commits, in PR #12.
 
 Design documents:
 
