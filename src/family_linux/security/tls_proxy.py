@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
-from family_linux.security.dns_gateway import DomainRules, RequestLog, TCP_TIMEOUT
+from family_linux.security.dns_gateway import DomainRules, RequestLog, TCP_TIMEOUT, is_public_address
 
 TLS_CONTENT_HANDSHAKE = 0x16
 TLS_HANDSHAKE_CLIENT_HELLO = 0x01
@@ -44,6 +44,8 @@ HELLO_TIMEOUT = 5.0
 # Connect timeout while other addresses remain to try, and how many of them to try.
 FALLBACK_CONNECT_TIMEOUT = 2.0
 MAX_FALLBACK_ADDRESSES = 4
+MAX_PROXY_CONNECTIONS = 256
+STORE_PRUNE_THRESHOLD = 512
 
 
 class _Store:
@@ -55,8 +57,20 @@ class _Store:
         self._lock = threading.Lock()
 
     def remember(self, key: str, seconds: float) -> None:
+        now = self._clock()
         with self._lock:
-            self._expiry[key] = self._clock() + seconds
+            self._expiry[key] = now + seconds
+            if len(self._expiry) > STORE_PRUNE_THRESHOLD:
+                for k in [k for k, exp in self._expiry.items() if exp <= now]:
+                    del self._expiry[k]
+
+    def prune(self) -> int:
+        now = self._clock()
+        with self._lock:
+            expired = [k for k, exp in self._expiry.items() if exp <= now]
+            for k in expired:
+                del self._expiry[k]
+            return len(expired)
 
     def remembered(self, key: str) -> bool:
         with self._lock:
@@ -114,8 +128,27 @@ class LearnedNameAddresses:
 
     def remember(self, name: str, address: str, seconds: float) -> None:
         key = name.rstrip(".").lower()
+        now = self._clock()
         with self._lock:
-            self._by_name.setdefault(key, {})[str(ipaddress.ip_address(address))] = self._clock() + seconds
+            self._by_name.setdefault(key, {})[str(ipaddress.ip_address(address))] = now + seconds
+            if len(self._by_name) > STORE_PRUNE_THRESHOLD:
+                self._prune_locked(now)
+
+    def prune(self) -> int:
+        now = self._clock()
+        with self._lock:
+            return self._prune_locked(now)
+
+    def _prune_locked(self, now: float) -> int:
+        removed = 0
+        for key in list(self._by_name):
+            entries = self._by_name[key]
+            for address in [a for a, expiry in entries.items() if expiry <= now]:
+                del entries[address]
+                removed += 1
+            if not entries:
+                del self._by_name[key]
+        return removed
 
     def addresses(self, name: str) -> List[str]:
         key = name.rstrip(".").lower()
@@ -153,23 +186,37 @@ class ClientHelloInfo:
 
 
 def parse_client_hello(data: bytes) -> Optional[ClientHelloInfo]:
-    """Reads the server name from a TLS ClientHello.
+    """Reads the server name from a TLS ClientHello (including one split across TLS records).
 
     Returns None while the hello is incomplete. Raises ValueError if the bytes are not a TLS
     ClientHello.
     """
     if len(data) < 5:
         return None
-    if data[0] != TLS_CONTENT_HANDSHAKE:
-        raise ValueError("not a TLS handshake record")
-    record_length = struct.unpack("!H", data[3:5])[0]
-    if len(data) < 5 + record_length:
+    # Reassemble consecutive TLS Handshake records: modern browsers with post-quantum hybrid
+    # keyshares (e.g. X25519MLKEM768) can fragment a single ClientHello across multiple records.
+    body = bytearray()
+    offset = 0
+    hello_length: Optional[int] = None
+    while offset < len(data):
+        if len(data) - offset < 5:
+            return None
+        if data[offset] != TLS_CONTENT_HANDSHAKE:
+            raise ValueError("not a TLS handshake record")
+        record_length = struct.unpack("!H", data[offset + 3:offset + 5])[0]
+        if len(data) - offset < 5 + record_length:
+            return None
+        body.extend(data[offset + 5:offset + 5 + record_length])
+        offset += 5 + record_length
+        if hello_length is None and len(body) >= 4:
+            if body[0] != TLS_HANDSHAKE_CLIENT_HELLO:
+                raise ValueError("not a ClientHello")
+            hello_length = int.from_bytes(body[1:4], "big")
+        if hello_length is not None and len(body) >= 4 + hello_length:
+            break
+    if hello_length is None or len(body) < 4 + hello_length:
         return None
-    body = data[5:5 + record_length]
-    if len(body) < 4 or body[0] != TLS_HANDSHAKE_CLIENT_HELLO:
-        raise ValueError("not a ClientHello")
-    hello_length = int.from_bytes(body[1:4], "big")
-    hello = body[4:4 + hello_length]
+    hello = bytes(body[4:4 + hello_length])
     try:
         pos = 2 + 32  # client version and random
         pos += 1 + hello[pos]  # session id
@@ -219,15 +266,45 @@ def _parse_server_name(data: bytes) -> Optional[str]:
 
 
 def parse_http_host(data: bytes) -> Optional[str]:
-    """Returns the Host header (without port), "" if absent, or None while the headers are incomplete."""
+    """Returns the Host header (without port), "" if absent or ambiguous, or None while incomplete."""
     if b"\r\n\r\n" not in data:
         return None if len(data) < HELLO_LIMIT else ""
     head = data.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+    hosts: List[str] = []
     for line in head.split("\r\n")[1:]:
         name, _, value = line.partition(":")
         if name.strip().lower() == "host":
-            return value.strip().split(":")[0].rstrip(".").lower()
-    return ""
+            raw = value.strip()
+            if raw.startswith("["):
+                host = raw[1:].split("]", 1)[0]
+            else:
+                host = raw.split(":", 1)[0]
+            hosts.append(host.rstrip(".").lower())
+    if not hosts or len(set(hosts)) > 1:
+        # Missing Host or multiple conflicting Host headers (request smuggling): refuse.
+        return ""
+    return hosts[0]
+
+
+def force_http_connection_close(data: bytes) -> bytes:
+    """Rewrites HTTP/1.x request headers to request Connection: close.
+
+    On port 80 only the first request's Host header is inspected; closing after that request stops
+    a client reusing the same TCP socket to send a second request with a blocked Host header.
+    """
+    sep = b"\r\n\r\n"
+    if sep not in data:
+        return data
+    head_bytes, rest = data.split(sep, 1)
+    lines = head_bytes.split(b"\r\n")
+    kept = [lines[0]]
+    for line in lines[1:]:
+        header_name = line.partition(b":")[0].strip().lower()
+        if header_name in (b"connection", b"proxy-connection"):
+            continue
+        kept.append(line)
+    kept.append(b"Connection: close")
+    return b"\r\n".join(kept) + sep + rest
 
 
 def parse_original_dst_v4(raw: bytes) -> Tuple[str, int]:
@@ -260,6 +337,8 @@ def decide(
     learned_ech: Optional["LearnedEchConfigs"] = None,
 ) -> Tuple[bool, str]:
     """Returns (allowed, reason) for one connection."""
+    if not is_public_address(address):
+        return False, f"non-public destination address {address} not permitted"
     if not learned_addresses.allowed(address):
         return False, f"address {address} not returned by an allowed lookup"
     if ech and learned_ech is not None and ech_config_id is not None and learned_ech.used(ech_config_id):
@@ -374,6 +453,8 @@ def handle_connection(client: socket.socket, ctx: ProxyContext) -> None:
             break
         if upstream is None:
             return
+        if port != 443:
+            buffered = force_http_connection_close(buffered)
         with upstream:
             # The connect timeout must not outlive the connect: a relayed connection can sit
             # idle between requests (HTTP/2 keeps connections open), and a timeout would close it.
@@ -393,6 +474,17 @@ def serve(host: str, port: int, ctx: ProxyContext, family: int = socket.AF_INET)
         listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
     listener.bind((host, port))
     listener.listen(64)
+    slots = threading.BoundedSemaphore(MAX_PROXY_CONNECTIONS)
+
+    def run_connection(sock: socket.socket) -> None:
+        try:
+            handle_connection(sock, ctx)
+        finally:
+            slots.release()
+
     while True:
         conn, _ = listener.accept()
-        threading.Thread(target=handle_connection, args=(conn, ctx), daemon=True).start()
+        if not slots.acquire(blocking=False):
+            conn.close()
+            continue
+        threading.Thread(target=run_connection, args=(conn,), daemon=True).start()

@@ -248,9 +248,13 @@ def test_child_profile_denies_interpreters_and_service_starters():
     interp = next(line for line in profile.splitlines() if "python" in line and line.strip().startswith("deny"))
     assert "python[0-9]*" in interp and "perl" in interp
     starters = next(line for line in profile.splitlines() if "systemd-run" in line and line.strip().startswith("deny"))
-    assert "systemctl" in starters and "dbus-send" in starters
+    assert "systemctl" in starters and "dbus-send" in starters and "kioclient*" in starters and "krunner" in starters
+    terms = next(line for line in profile.splitlines() if "konsole" in line and line.strip().startswith("deny"))
+    assert "yakuake" in terms and "qterminal" in terms and "ptyxis" in terms
     assert "member={StartUnit," in profile and "StartTransientUnit" in profile
     assert "member=UpdateActivationEnvironment," in profile
+    assert "interface=org.kde.PlasmaShell" in profile and "evaluateScript" in profile
+    assert "interface=org.freedesktop.Application" in profile
 
 
 def test_lockdown_removes_the_old_system_wide_block_so_the_parent_gets_a_terminal_back(tmp_path):
@@ -339,8 +343,11 @@ def test_chrome_policy_keeps_the_childs_filter_able_to_see_site_names():
     assert chrome["DnsOverHttpsMode"] == "off"
     assert chrome["BrowserGuestModeEnabled"] is False and chrome["IncognitoModeAvailability"] == 1
     assert chrome["ForceYouTubeRestrict"] == 2 and chrome["ForceGoogleSafeSearch"] is True
-    firefox = manager.generate_firefox_policy(WebFilterPolicy())["policies"]["Preferences"]
-    assert firefox["network.dns.echconfig.enabled"] is False and firefox["network.trr.mode"] == 5
+    ff_policies = manager.generate_firefox_policy(WebFilterPolicy())["policies"]
+    assert ff_policies["DNSOverHTTPS"] == {"Enabled": False, "Locked": True}
+    firefox = ff_policies["Preferences"]
+    assert firefox["network.dns.echconfig.enabled"] == {"Value": False, "Status": "locked"}
+    assert firefox["network.trr.mode"] == {"Value": 5, "Status": "locked"}
 
 
 def test_chrome_can_run_for_a_child_and_is_approved_where_chromium_is():

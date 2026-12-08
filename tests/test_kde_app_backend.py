@@ -42,7 +42,11 @@ def test_child_password_is_sent_on_stdin_not_the_command_line():
     cmd, stdin = runner.calls[0]
     assert "secret-pass-1" not in " ".join(cmd)
     assert "--password-stdin" in cmd
+    assert "--no-starter-sites" not in cmd
     assert stdin == "secret-pass-1\n"
+
+    FamilyCtlClient(runner, command=["family-ctl"]).add_child("sam", "Sam", "pre_teen", "secret-pass-1", starter_sites=False)
+    assert "--no-starter-sites" in runner.calls[1][0]
 
 
 @pytest.mark.parametrize("code, expected", [(126, "cancelled"), (127, "Only the parent")])
@@ -84,6 +88,7 @@ def test_development_override_replaces_the_command(monkeypatch):
     ("Example.com", "example.com"),
     ("https://www.YouTube.com/watch?v=1", "www.youtube.com"),
     ("*.games.example", "*.games.example"),
+    ("*.adult", "*.adult"),
     ("not a site", None),
     ("localhost", None),
     ("", None),

@@ -6,12 +6,19 @@ the Family Linux policy configuration.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
+import re
 import shutil
 import time
 from pathlib import Path
-from typing import Optional, List
+from typing import Iterator, Optional, List
 import yaml
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    _fcntl = None  # type: ignore[assignment]
 
 from family_linux.models import (
     FamilyPolicy,
@@ -24,6 +31,44 @@ from family_linux.models import (
 DEFAULT_SYSTEM_CONFIG_PATH = Path("/etc/family-linux/policy.yaml")
 DEFAULT_BACKUP_DIR = Path("/etc/family-linux/backups")
 REPO_CONFIG_FALLBACK = Path(__file__).resolve().parent.parent.parent / "config" / "default-policy.yaml"
+
+
+@contextmanager
+def file_lock(path: Path) -> Iterator[None]:
+    """Exclusive advisory lock on `<path>.lock` to serialise concurrent writers across processes."""
+    if _fcntl is None:
+        yield
+        return
+    lock_path = path.with_name(path.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        _fcntl.flock(fd, _fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            _fcntl.flock(fd, _fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def sanitize_backup_label(label: str) -> str:
+    """Keeps backup filenames inside the backups folder: only ASCII letters, digits, '_' and '-'."""
+    cleaned = re.sub(r"[^a-z0-9_-]+", "_", label.strip().lower()).strip("_")
+    return (cleaned or "snapshot")[:32]
+
+
+def _write_private_yaml(path: Path, data: dict) -> None:
+    """Writes YAML atomically with mode 0600 before it is moved into place."""
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
 
 
 class PolicyConfigManager:
@@ -69,6 +114,7 @@ class PolicyConfigManager:
         return self.create_default_policy("parent", "Family Administrator")
 
     def _build_from_baseline_yaml(self, raw: dict) -> FamilyPolicy:
+        sec_raw = raw.get("security", {}) if isinstance(raw, dict) else {}
         parent = ParentAccount(
             username="parent",
             full_name="Family Administrator",
@@ -76,7 +122,14 @@ class PolicyConfigManager:
             sudo_access=True,
             shell="/bin/bash",
         )
-        security = SecurityPolicy()
+        security = SecurityPolicy(
+            distro_base=sec_raw.get("distro_base", "debian_stable"),
+            privilege_model=sec_raw.get("privilege_model", "unix_users_groups"),
+            admin_escalation=sec_raw.get("admin_escalation", "sudo_for_parent_only"),
+            apparmor=sec_raw.get("apparmor", "where_applicable"),
+            firewall_default=sec_raw.get("firewall_default", "deny_incoming"),
+            regular_security_updates=sec_raw.get("regular_security_updates", True),
+        )
         return FamilyPolicy(parent=parent, children=[], security=security)
 
     def create_default_policy(self, parent_username: str, parent_full_name: str) -> FamilyPolicy:
@@ -106,20 +159,9 @@ class PolicyConfigManager:
 
         # Backup existing file if it exists
         if self.config_path.exists():
-            self.create_backup(label=reason.replace(" ", "_").lower()[:32])
+            self.create_backup(label=reason)
 
-        dict_data = policy.to_dict()
-        temp_path = self.config_path.with_suffix(".tmp")
-        with open(temp_path, "w", encoding="utf-8") as f:
-            yaml.dump(dict_data, f, default_flow_style=False, sort_keys=False)
-
-        # Atomic replace
-        os.replace(temp_path, self.config_path)
-        try:
-            os.chmod(self.config_path, 0o600)  # Restricted to root/admin
-        except OSError:
-            pass
-
+        _write_private_yaml(self.config_path, policy.to_dict())
         return self.config_path
 
     def create_backup(self, label: str = "snapshot") -> Path:
@@ -129,12 +171,17 @@ class PolicyConfigManager:
 
         self.ensure_directories()
         timestamp = time.strftime("%Y%m%d_%H%M%S")
-        backup_file = self.backup_dir / f"policy_{timestamp}_{label}.yaml"
-        shutil.copy2(self.config_path, backup_file)
+        safe_label = sanitize_backup_label(label)
+        backup_file = self.backup_dir / f"policy_{timestamp}_{safe_label}.yaml"
+        tmp = backup_file.with_name(backup_file.name + ".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as dst, open(self.config_path, "rb") as src:
+            shutil.copyfileobj(src, dst)
         try:
-            os.chmod(backup_file, 0o600)
+            os.chmod(tmp, 0o600)
         except OSError:
             pass
+        os.replace(tmp, backup_file)
         return backup_file
 
     def list_backups(self) -> List[Path]:
@@ -160,7 +207,11 @@ class PolicyConfigManager:
             raise ValueError(f"Backup policy is invalid: {'; '.join(errors)}")
 
         if not self.dry_run:
-            self.create_backup("pre_restore")
-            shutil.copy2(b_path, self.config_path)
+            self.ensure_directories()
+            if self.config_path.exists():
+                self.create_backup("pre_restore")
+            # Re-serialise through to_dict() so any pre-Session-2 plaintext passwords are dropped
+            # and permissions are always 0600.
+            _write_private_yaml(self.config_path, candidate.to_dict())
 
         return candidate

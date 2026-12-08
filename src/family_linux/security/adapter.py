@@ -104,10 +104,13 @@ class SystemAdapter:
 
         target.parent.mkdir(parents=True, exist_ok=True)
         # Append ".tmp" to the full name: with_suffix() would turn "family-linux-dns.conf"
-        # and "family-linux-dns.tmp" into the same temp file.
+        # and "family-linux-dns.tmp" into the same temp file. Create with the final mode before
+        # moving into place so restricted files (0600, 0440) are never briefly world-readable.
         tmp = target.with_name(target.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
+        os.chmod(tmp, mode)
         try:
             os.replace(tmp, target)
         except OSError as exc:
@@ -117,7 +120,7 @@ class SystemAdapter:
             tmp.unlink(missing_ok=True)
             with open(target, "w", encoding="utf-8") as f:
                 f.write(content)
-        os.chmod(target, mode)
+            os.chmod(target, mode)
 
     def remove_system_file(self, path: Path | str) -> None:
         """Removes a file this tool wrote, or records the removal in dry-run mode."""

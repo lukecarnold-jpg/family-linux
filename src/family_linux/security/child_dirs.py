@@ -105,6 +105,39 @@ def is_immutable(fd: int) -> Optional[bool]:
     return bool(struct.unpack_from("i", buffer)[0] & FS_IMMUTABLE_FL)
 
 
+def ensure_root_owned(fd: int, owner: Tuple[int, int] = (0, 0), mode: int = 0o755) -> None:
+    """Makes sure the directory behind fd belongs to root (0:0) with safe mode.
+
+    Call while the immutable flag is off: if a child moved ~/.local/share aside and created their
+    own applications folder, this takes ownership back before locking it.
+    """
+    st = os.fstat(fd)
+    if (st.st_uid, st.st_gid) != owner:
+        os.fchown(fd, owner[0], owner[1])
+    if (st.st_mode & 0o777) != mode:
+        os.fchmod(fd, mode)
+
+
+def overrides_locked(home_root: Path, username: str) -> Tuple[bool, str]:
+    """True when home_root/<username>/.local/share/applications is a plain, root-owned, immutable directory."""
+    try:
+        fd = open_overrides_dir(home_root, username, owner=None, create=False)
+    except OSError as exc:
+        return False, f"overrides folder invalid: {exc.strerror or exc}"
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != 0:
+            return False, "overrides folder not root-owned"
+        immutable = is_immutable(fd)
+        if immutable is None:
+            return False, "overrides folder immutable flag cannot be read"
+        if not immutable:
+            return False, "overrides folder not immutable"
+        return True, "overrides folder root-owned and immutable"
+    finally:
+        os.close(fd)
+
+
 def list_desktop_files(dir_fd: int) -> List[str]:
     return [name for name in os.listdir(dir_fd) if name.endswith(".desktop")]
 

@@ -201,8 +201,8 @@ def _ctx(tmp_path, addresses, names, blocked=(), origin=None):
 
 def test_allowed_handshake_is_relayed_to_the_original_destination(tmp_path, monkeypatch):
     origin, received, thread = _serve_once(b"SERVER-HELLO")
-    proxy_end, client_end = _proxy_pair(monkeypatch, ("127.0.0.1", 443))
-    ctx = _ctx(tmp_path, ["127.0.0.1"], ["example.com"], origin=origin)
+    proxy_end, client_end = _proxy_pair(monkeypatch, ("93.184.216.34", 443))
+    ctx = _ctx(tmp_path, ["93.184.216.34"], ["example.com"], origin=origin)
 
     worker = threading.Thread(target=tp.handle_connection, args=(proxy_end, ctx), daemon=True)
     worker.start()
@@ -217,8 +217,8 @@ def test_allowed_handshake_is_relayed_to_the_original_destination(tmp_path, monk
 
 def test_blocked_handshake_is_closed_and_logged(tmp_path, monkeypatch):
     origin, received, thread = _serve_once(b"SHOULD-NOT-ARRIVE")
-    proxy_end, client_end = _proxy_pair(monkeypatch, ("127.0.0.1", 443))
-    ctx = _ctx(tmp_path, ["127.0.0.1"], ["tiktok.com"], blocked=["tiktok.com"], origin=origin)
+    proxy_end, client_end = _proxy_pair(monkeypatch, ("93.184.216.34", 443))
+    ctx = _ctx(tmp_path, ["93.184.216.34"], ["tiktok.com"], blocked=["tiktok.com"], origin=origin)
 
     worker = threading.Thread(target=tp.handle_connection, args=(proxy_end, ctx), daemon=True)
     worker.start()
@@ -234,8 +234,8 @@ def test_blocked_handshake_is_closed_and_logged(tmp_path, monkeypatch):
 
 def test_http_host_is_checked_on_port_80(tmp_path, monkeypatch):
     origin, received, thread = _serve_once(b"HTTP/1.1 200 OK\r\n\r\n")
-    proxy_end, client_end = _proxy_pair(monkeypatch, ("127.0.0.1", 80))
-    ctx = _ctx(tmp_path, ["127.0.0.1"], [], blocked=["omegle.com"], origin=origin)
+    proxy_end, client_end = _proxy_pair(monkeypatch, ("93.184.216.34", 80))
+    ctx = _ctx(tmp_path, ["93.184.216.34"], [], blocked=["omegle.com"], origin=origin)
 
     worker = threading.Thread(target=tp.handle_connection, args=(proxy_end, ctx), daemon=True)
     worker.start()
@@ -295,8 +295,8 @@ def test_relay_survives_an_idle_pause_longer_than_the_connect_timeout(tmp_path, 
         listener.close()
 
     threading.Thread(target=slow_origin, daemon=True).start()
-    proxy_end, client_end = _proxy_pair(monkeypatch, ("127.0.0.1", 443))
-    ctx = _ctx(tmp_path, ["127.0.0.1"], ["example.com"], origin=origin)
+    proxy_end, client_end = _proxy_pair(monkeypatch, ("93.184.216.34", 443))
+    ctx = _ctx(tmp_path, ["93.184.216.34"], ["example.com"], origin=origin)
 
     worker = threading.Thread(target=tp.handle_connection, args=(proxy_end, ctx), daemon=True)
     worker.start()
@@ -335,11 +335,11 @@ def test_unreachable_ipv6_falls_back_to_the_names_ipv4_address(tmp_path, monkeyp
     # The case found with Brave in VirtualBox: an IPv6 route exists but the network cannot reach
     # the site. The browser's connection was already accepted, so it cannot fall back by itself.
     origin, received, thread = _serve_once(b"SERVER-HELLO")
-    proxy_end, client_end = _proxy_pair(monkeypatch, ("2001:db8::1", 443))
-    addr, nm = stores(["2001:db8::1", "127.0.0.1"], ["example.org"])
+    proxy_end, client_end = _proxy_pair(monkeypatch, ("2606:4700::6810:1", 443))
+    addr, nm = stores(["2606:4700::6810:1", "93.184.216.34"], ["example.org"])
     names = tp.LearnedNameAddresses()
-    names.remember("example.org", "2001:db8::1", 300)
-    names.remember("example.org", "127.0.0.1", 300)
+    names.remember("example.org", "2606:4700::6810:1", 300)
+    names.remember("example.org", "93.184.216.34", 300)
     tried = []
 
     def connect(target, timeout):
@@ -355,8 +355,49 @@ def test_unreachable_ipv6_falls_back_to_the_names_ipv4_address(tmp_path, monkeyp
     client_end.sendall(client_hello(sni="example.org"))
     client_end.settimeout(3)
     assert client_end.recv(64) == b"SERVER-HELLO"
-    assert tried == ["2001:db8::1", "127.0.0.1"]
+    assert tried == ["2606:4700::6810:1", "93.184.216.34"]
     thread.join(timeout=3)
     assert received and received[0].startswith(b"\x16\x03\x01")
     client_end.close()
     worker.join(timeout=3)
+
+
+@pytest.mark.parametrize("bad_ip", ["127.0.0.1", "::1", "192.168.1.1", "10.0.0.1", "169.254.169.254", "::ffff:127.0.0.1"])
+def test_decide_refuses_non_public_addresses_even_if_learned(bad_ip):
+    addr, nm = stores([bad_ip], ["rebind.example"])
+    allowed, reason = tp.decide(DomainRules([], ["rebind.example"]), addr, nm, bad_ip, "rebind.example", False)
+    assert not allowed and "non-public" in reason
+
+
+def test_parse_client_hello_reassembles_fragmented_tls_records():
+    full = client_hello(sni="pq.example.com")
+    # Split the handshake message body across two TLS Handshake records (as with PQ hybrid keyshares).
+    handshake = full[5:]
+    mid = len(handshake) // 2
+    rec1 = b"\x16\x03\x01" + struct.pack("!H", mid) + handshake[:mid]
+    rec2 = b"\x16\x03\x01" + struct.pack("!H", len(handshake) - mid) + handshake[mid:]
+    assert tp.parse_client_hello(rec1) is None  # incomplete until second record arrives
+    info = tp.parse_client_hello(rec1 + rec2)
+    assert info == tp.ClientHelloInfo(sni="pq.example.com", ech=False)
+
+
+def test_http_rejects_duplicate_conflicting_host_headers_and_forces_close():
+    smuggled = b"GET / HTTP/1.1\r\nHost: allowed.example\r\nHost: blocked.example\r\n\r\n"
+    assert tp.parse_http_host(smuggled) == ""
+
+    req = b"GET / HTTP/1.1\r\nHost: allowed.example\r\nConnection: keep-alive\r\n\r\n"
+    rewritten = tp.force_http_connection_close(req)
+    assert b"keep-alive" not in rewritten.lower()
+    assert b"\r\nConnection: close\r\n\r\n" in rewritten
+
+
+def test_stores_prune_expired_entries():
+    now = [0.0]
+    addr = tp.LearnedAddresses(clock=lambda: now[0])
+    names = tp.LearnedNameAddresses(clock=lambda: now[0])
+    addr.remember("93.184.216.34", 10)
+    names.remember("example.com", "93.184.216.34", 10)
+    now[0] = 20.0
+    assert addr.prune() == 1
+    assert names.prune() == 1
+    assert not addr._expiry and not names._by_name

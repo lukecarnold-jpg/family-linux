@@ -50,10 +50,11 @@ from family_linux.security.password_policy import PAM_PASSWD_PATH, block_in_plac
 from family_linux.security.package_gate import PackageInstallGate
 from family_linux.security.desktop_lockdown import CHILD_KDEGLOBALS_PATH, SDDM_PAM_PATH, lockdown_in_place
 from family_linux.security.child_startup import startup_locked
+from family_linux.security.child_dirs import overrides_locked
 from family_linux.security.dns_filter import NSSWITCH_PATH, lookups_use_dns
 from family_linux.provisioner.firstboot import INSTALL_FAILURES_PATH, installer_failures
 from family_linux.security.users import SUDOERS_FILE
-from family_linux.security.dns_gateway import clear_request, load_requests
+from family_linux.security.dns_gateway import DomainRules, clear_request, load_requests, normalise as normalise_domain_name
 from family_linux.security.web_gateway import NFT_TABLE, REQUESTS_PATH, SERVICE_NAME as GATEWAY_SERVICE, rules_cover_children
 from family_linux.screentime.service import SERVICE_NAME as SCREENTIME_SERVICE
 
@@ -213,6 +214,8 @@ class FamilyCtl:
                 print(f"[ERROR] Child user '{args.username}' not found.")
                 sys.exit(1)
             self.provisioner.apply_policy(policy, reason=f"Disabled child {args.username}", layers=CHILD_SIGN_IN_LAYERS)
+            # End any active session right away rather than waiting for the next screentime poll.
+            self.provisioner.users.end_sessions(args.username)
             print(f"[OK] Child account '{args.username}' disabled.")
 
         elif args.user_action == "enable":
@@ -362,11 +365,25 @@ class FamilyCtl:
 
         elif args.web_action == "block":
             targets = self._web_targets(policy, args.child)
+            domain = normalise_domain_name(args.domain)
+            still_allowed_by: List[str] = []
             for c in targets:
                 if args.domain not in c.web_filter.blocked_domains:
                     c.web_filter.blocked_domains.append(args.domain)
+                # Allow rules take precedence over block rules, so drop any matching allow entry.
+                c.web_filter.allowed_domains = [
+                    d for d in c.web_filter.allowed_domains if normalise_domain_name(d) != domain
+                ]
+                if DomainRules(c.web_filter.blocked_domains, c.web_filter.allowed_domains).decide(domain) == "allow":
+                    still_allowed_by.append(c.username)
             self.provisioner.apply_policy(policy, reason=f"Blocked domain {args.domain}", layers=WEB_LAYERS)
             print(f"[OK] Blocked '{args.domain}' for {self._describe(targets)}.")
+            if still_allowed_by:
+                print(
+                    f"[WARNING] A broader allow rule still permits '{args.domain}' for {', '.join(still_allowed_by)}; "
+                    "remove that allow rule too if you want it blocked.",
+                    file=sys.stderr,
+                )
 
         elif args.web_action == "allow":
             targets = self._web_targets(policy, args.child)
@@ -514,6 +531,7 @@ class FamilyCtl:
                 "Flatpak and Snap removed and pinned (no install path around the parent)",
                 "Alt+F2 run dialog and shell access locked for children (Plasma kiosk)",
                 "Children's sign-in startup files locked",
+                "Children's app menu overrides locked",
                 "Installer finished every step",
                 "System time zone matches the policy",
             ):
@@ -603,6 +621,8 @@ class FamilyCtl:
             for child in policy.children:
                 ok, detail = startup_locked(Path("/home"), child.username)
                 record(f"Sign-in startup files locked for '{child.username}'", ok, detail)
+                ov_ok, ov_detail = overrides_locked(Path("/home"), child.username)
+                record(f"App menu overrides locked for '{child.username}'", ov_ok, ov_detail)
             if INSTALL_FAILURES_PATH.exists():
                 failed = installer_failures()
                 record("Installer finished every step", not failed, "; ".join(failed) or str(INSTALL_FAILURES_PATH))

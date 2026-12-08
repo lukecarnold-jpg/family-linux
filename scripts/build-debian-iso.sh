@@ -108,10 +108,10 @@ echo "Checksum OK (${ISO_NAME})."
 rm -rf "$PAYLOAD" "$EXPORT"
 mkdir -p "$PAYLOAD/family-linux" "$EXPORT"
 CHILD_ARGS=()
+# Pass child specs through the environment so child passwords never appear in the process list.
 if [ -n "${CHILD_SPECS:-}" ]; then
-    while IFS= read -r spec; do
-        [ -n "$spec" ] && CHILD_ARGS+=(--child "$spec")
-    done <<< "$CHILD_SPECS"
+    export CHILD_SPECS
+    CHILD_ARGS+=(--child-specs-env CHILD_SPECS)
 fi
 # Usernames (separated by spaces) that start without their age tier's starter sites.
 if [ -n "${NO_STARTER_SITES:-}" ]; then
@@ -131,11 +131,12 @@ fi
 if [ -n "${TARGET_DISK:-}" ]; then
     TARGET_ARGS+=(--target-disk "$TARGET_DISK")
 fi
+export PARENT_PASS
 PYTHONPATH="${PROJECT_ROOT}/src" "$PYTHON" -m family_linux.installer.wizard \
     --non-interactive \
     --parent-user "parent" \
     --parent-name "Family Administrator" \
-    --parent-pass "$PARENT_PASS" \
+    --parent-pass-env PARENT_PASS \
     ${CHILD_ARGS[@]+"${CHILD_ARGS[@]}"} \
     ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} \
     ${TIMEZONE:+--timezone "$TIMEZONE"} \

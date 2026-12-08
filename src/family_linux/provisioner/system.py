@@ -6,6 +6,7 @@ browser configuration, AppArmor, PackageKit install gate, and desktop menu restr
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Dict, Any, Iterable, List, Optional
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from family_linux.security.desktop_lockdown import DesktopLockdown
 from family_linux.security.child_startup import ChildStartupLock
 from family_linux.security.web_gateway import WebGateway
 from family_linux.screentime.service import ScreenTimeService
-from family_linux.config import PolicyConfigManager
+from family_linux.config import PolicyConfigManager, file_lock
 from family_linux.audit.logger import LOGROTATE_PATH, AuditLogger, render_logrotate
 
 
@@ -96,22 +97,24 @@ class SystemProvisioner:
             "warnings": [],
         }
 
-        # 2. Record intent before touching the system (no-op in dry-run)
-        saved_path = self.config_manager.save_policy(policy, reason=reason)
-        results["actions"].append(f"Policy saved to {saved_path}")
+        lock_ctx = nullcontext() if self.config_manager.dry_run else file_lock(self.config_manager.config_path)
+        with lock_ctx:
+            # 2. Record intent before touching the system (no-op in dry-run)
+            saved_path = self.config_manager.save_policy(policy, reason=reason)
+            results["actions"].append(f"Policy saved to {saved_path}")
 
-        try:
-            self._apply_system_layers(policy, results, selected)
-            if "accounts" in selected:
-                for child in policy.children:
-                    if child.enabled:
-                        self.users.enable_child(child.username)
-                results["actions"].append("Child sign-in enabled now that their rules are in place")
-        except Exception as exc:
-            last = results["actions"][-1]
-            raise ProvisioningError(
-                f"Apply stopped after '{last}': {exc}. The policy is saved; run the apply again to finish."
-            ) from exc
+            try:
+                self._apply_system_layers(policy, results, selected)
+                if "accounts" in selected:
+                    for child in policy.children:
+                        if child.enabled:
+                            self.users.enable_child(child.username)
+                    results["actions"].append("Child sign-in enabled now that their rules are in place")
+            except Exception as exc:
+                last = results["actions"][-1]
+                raise ProvisioningError(
+                    f"Apply stopped after '{last}': {exc}. The policy is saved; run the apply again to finish."
+                ) from exc
 
         self.audit.log(
             event_type="SYSTEM_PROVISIONED",
@@ -160,6 +163,8 @@ class SystemProvisioner:
             results["actions"].append("AppArmor child confinement profile installed")
             if not (self.apparmor.is_available() or self.adapter.dry_run):
                 results["warnings"].append("AppArmor not active on this kernel; profile installed but not enforced")
+            elif self.apparmor.last_load_error and not self.adapter.dry_run:
+                results["warnings"].append(f"AppArmor profile failed to load: {self.apparmor.last_load_error}")
         if "updates" in layers:
             self._apply_updates(policy, results)
         if "desktop" in layers and policy.children:

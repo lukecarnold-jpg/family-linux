@@ -124,6 +124,9 @@ class DNSFilterManager:
         else:
             existing_lines = ["127.0.0.1 localhost", "127.0.1.1 family-linux"]
 
+        while existing_lines and not existing_lines[-1].strip():
+            existing_lines.pop()
+
         new_content = "\n".join(existing_lines) + "\n\n"
         new_content += f"{HOSTS_BLOCK_HEADER}\n"
         skipped: List[str] = []

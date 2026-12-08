@@ -521,11 +521,17 @@ def test_safe_search_names_get_the_filtered_services_addresses(tmp_path):
 
 @pytest.mark.parametrize("name,target", [
     ("www.google.com", "forcesafesearch.google.com"),
+    ("google.com", "forcesafesearch.google.com"),
+    ("images.google.com", "forcesafesearch.google.com"),
     ("www.google.co.uk", "forcesafesearch.google.com"),
+    ("bing.com", "strict.bing.com"),
     ("WWW.Bing.com.", "strict.bing.com"),
     ("duckduckgo.com", "safe.duckduckgo.com"),
+    ("html.duckduckgo.com", "safe.duckduckgo.com"),
+    ("lite.duckduckgo.com", "safe.duckduckgo.com"),
     ("m.youtube.com", "restrict.youtube.com"),
-    ("google.com", None),
+    ("music.youtube.com", "restrict.youtube.com"),
+    ("evilgoogle.com", None),
     ("www.google.evil.example", None),
 ])
 def test_safe_search_targets(name, target):
@@ -541,3 +547,23 @@ def test_each_child_uses_their_own_dns_provider():
     assert by_name["kid"]["family_upstreams"] == ["185.228.168.168", "185.228.169.168"]
     assert by_name["teen"]["family_upstreams"] == ["1.1.1.3", "1.0.0.3"]
     assert by_name["kid"]["safe_search"] is True
+
+
+@pytest.mark.parametrize("bad_ip", ["127.0.0.1", "192.168.1.1", "10.0.0.1", "169.254.169.254", "224.0.0.1"])
+def test_dns_rebinding_non_public_addresses_are_never_learned(tmp_path, bad_ip):
+    scripts = []
+    log = gw.RequestLog(tmp_path / "requests.json")
+    from family_linux.security.tls_proxy import LearnedAddresses, LearnedNames
+    learned_addr = LearnedAddresses()
+    learned_names = LearnedNames()
+    res = gw.ChildResolver(
+        "kid", gw.DomainRules([], ["rebind.example"]), "1.1.1.3", "1.1.1.1", log,
+        forward=lambda q, u, t: _answer_reply(q, [(bad_ip, 60)]),
+        allow_list=gw.AddressAllowList(1002, runner=lambda script: scripts.append(script) or 0),
+        learned_addresses=learned_addr,
+        learned_names=learned_names,
+    )
+    res.answer(make_query("rebind.example"))
+    assert scripts == []
+    assert not learned_addr.allowed(bad_ip)
+    assert not learned_names.allowed("rebind.example")

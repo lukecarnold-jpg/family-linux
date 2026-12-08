@@ -46,9 +46,14 @@ class ScreenTimeTracker:
         if self.dry_run:
             return
         self.usage_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.usage_file.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
+        tmp = self.usage_file.with_name(self.usage_file.name + ".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
         os.replace(tmp, self.usage_file)
 
     def get_today_str(self, now: Optional[datetime] = None) -> str:

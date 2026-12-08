@@ -371,3 +371,36 @@ def test_one_warning_when_two_thresholds_pass_at_once(tmp_path: Path):
     assert sent == ["Family Linux: Screen Time Warning"]
     daemon.check_and_enforce_cycle()  # limit reached: the sign-out notice, no more warnings
     assert sent[1:] == ["Family Linux: Session Ended"]
+
+
+def test_warnings_fire_again_after_usage_reset_or_limit_increase(tmp_path: Path):
+    child = ChildAccount.create("bobby", "Bobby")
+    child.time_limits.daily_limit_minutes = 10
+    child.time_limits.warning_minutes = [15, 5]
+    child.time_limits.wake_time = child.time_limits.bedtime_weekday = child.time_limits.bedtime_weekend = "00:00"
+    policy = FamilyPolicy(parent=ParentAccount(username="parent", full_name="Parent", sudo_access=True), children=[child])
+    daemon, tracker, _ = _daemon_for(tmp_path, policy)
+    daemon.get_logged_in_users = lambda: ["bobby"]
+    sent = []
+    daemon.send_notification = lambda *args, **kwargs: sent.append(args)
+
+    tracker.add_minutes_used("bobby", 5)
+    daemon.check_and_enforce_cycle()  # remaining=4 -> crosses 15 and 5, warns once
+    assert len(sent) == 1
+
+    # Parent raises daily limit so remaining is above 15 again, then usage climbs back down.
+    child.time_limits.daily_limit_minutes = 40
+    daemon.check_and_enforce_cycle()  # remaining=33 -> clears both warned thresholds
+    tracker.add_minutes_used("bobby", 29)
+    daemon.check_and_enforce_cycle()  # remaining=3 -> warns again
+    assert len(sent) == 2
+
+
+def test_sign_in_gate_audits_refusal(tmp_path: Path, monkeypatch):
+    from family_linux.screentime import gate
+
+    audit = AuditLogger(log_path=tmp_path / "audit.log")
+    monkeypatch.setattr(gate, "check", lambda u: (False, "Curfew active (20:00 to 07:00)"))
+    assert gate.pam_main({"PAM_USER": "bobby"}, audit=audit) == 1
+    records = audit.get_records()
+    assert any(r.event_type == "SIGN_IN_REFUSED" and r.user == "bobby" for r in records)

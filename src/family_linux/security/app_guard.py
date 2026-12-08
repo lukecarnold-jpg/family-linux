@@ -134,6 +134,8 @@ class AppGuard:
             # Only the overrides folder is locked. Lifted just while it is rewritten.
             child_dirs.set_immutable(dir_fd, False)
             try:
+                if os.geteuid() == 0:
+                    child_dirs.ensure_root_owned(dir_fd)
                 return self._write_child_overrides(child, _FdStore(dir_fd), confine, app_dirs)
             finally:
                 if not child_dirs.set_immutable(dir_fd, True):

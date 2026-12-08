@@ -234,3 +234,29 @@ def test_boot_menu_needs_the_parent_password_but_starts_without_it():
     assert script.index("01_family-linux") < script.index("in-target update-grub")
     # A failed step never copies the hash into the failure list
     assert "fail '" in lock and "grub.pbkdf2" not in lock.split("|| fail", 1)[1]
+
+
+def test_late_script_wallpaper_step_succeeds_without_any_wallpaper(tmp_path):
+    """When an ISO has no wallpaper in config/wallpaper/, the wallpaper loop must exit 0, not fail."""
+    script = _late()
+    wallpaper_line = next(line for line in script.splitlines() if "wallpaper.*" in line)
+    payload = tmp_path / "payload"
+    target = tmp_path / "target"
+    payload.mkdir()
+    (target / "usr" / "share" / "backgrounds" / "family-linux").mkdir(parents=True)
+    # Run the single wallpaper step with an empty payload (no wallpaper.* files).
+    runner = f'PAYLOAD={shlex.quote(str(payload))}; T={shlex.quote(str(target))}; fail() {{ exit 99; }}; {wallpaper_line}'
+    result = subprocess.run(["sh", "-c", runner], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_preseed_rejects_newlines_in_debconf_values():
+    import pytest
+
+    bad = FamilyPolicy(
+        parent=ParentAccount("parent", "Admin\nd-i passwd/root-login boolean true", password=PARENT_PASS),
+    )
+    with pytest.raises(ValueError, match="line breaks"):
+        DebianPreseedGenerator(bad).generate_preseed()
+    with pytest.raises(ValueError, match="line breaks"):
+        DebianPreseedGenerator(_policy()).generate_preseed(hostname="box\nd-i evil true")
