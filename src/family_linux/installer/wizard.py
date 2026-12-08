@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import sys
 from pathlib import Path
 from typing import List, Optional, Tuple, Dict, Any
@@ -149,7 +150,7 @@ class InstallerWizard:
         if self.mode == "advanced":
             self.target_disk = self.prompt("Target disk or installation target", "/dev/sda")
         else:
-            print(f"  - Target installation: {self.target_disk} (Entire disk with LTS automatic partitioning)")
+            print(f"  - Target installation: {self.target_disk} (Entire disk with automatic partitioning)")
 
     def run_step_5_parent_account(self) -> None:
         print("\nStep 5: Create Parent Administrator Account (Required)")
@@ -212,6 +213,11 @@ class InstallerWizard:
                 starter_sites=starter,
             )
             errors = child.validate()
+            taken = {c.username for c in self.children}
+            if self.parent is not None:
+                taken.add(self.parent.username)
+            if username in taken:
+                errors.append(f"Username '{username}' is already in use.")
             if errors:
                 print(f"Validation error: {'; '.join(errors)}")
             else:
@@ -257,6 +263,10 @@ class InstallerWizard:
         print("\nStep 9: Running Validation Pass...")
         if not self.parent:
             raise ValueError("Installer error: Parent account was not configured.")
+
+        if self.mode == "advanced":
+            for child in self.children:
+                child.web_filter.dns_provider = self.dns_provider
 
         policy = FamilyPolicy(
             parent=self.parent,
@@ -363,7 +373,9 @@ def main() -> None:
     parser.add_argument("--parent-user", type=str, default="parent", help="Parent username")
     parser.add_argument("--parent-name", type=str, default="Family Administrator", help="Parent full name")
     parser.add_argument("--parent-pass", type=str, default=None, help=f"Parent password (required with --non-interactive; at least {MIN_PARENT_PASSWORD_LENGTH} characters with upper-case, lower-case, a number and a special character)")
+    parser.add_argument("--parent-pass-env", type=str, default=None, metavar="VAR", help="Read the parent password from this environment variable (keeps it out of process listings)")
     parser.add_argument("--child", action="append", help="Child account specification (format: username:fullname:tier:password, password required)")
+    parser.add_argument("--child-specs-env", type=str, default=None, metavar="VAR", help="Read newline-separated child specs from this environment variable (keeps passwords out of process listings)")
     parser.add_argument("--no-starter-sites", action="append", metavar="USERNAME", help="With --child: this child starts without the starter sites for the age tier (repeat for each child)")
     parser.add_argument("--export-preseed", type=str, help="Export the Debian Installer preseed file to this path, and the late-command script beside it, then exit")
     parser.add_argument("--poweroff-after-firstboot", action="store_true", help="With --export-preseed: power off after the first-boot apply (appliance builds only)")
@@ -384,19 +396,26 @@ def main() -> None:
         wizard.target_disk = args.target_disk
 
     if args.non_interactive or args.export_preseed:
-        problems = parent_password_problems(args.parent_pass)
+        parent_pass = args.parent_pass
+        if parent_pass is None and args.parent_pass_env:
+            parent_pass = os.environ.get(args.parent_pass_env)
+        problems = parent_password_problems(parent_pass)
         if problems:
             sys.exit(f"Error: --parent-pass is required with --non-interactive and must include {', '.join(problems)}.")
         wizard.parent = ParentAccount(
             username=args.parent_user,
             full_name=args.parent_name,
-            password=args.parent_pass,
+            password=parent_pass,
             role="local_admin",
             sudo_access=True,
         )
         no_starter = set(args.no_starter_sites or [])
-        if args.child:
-            for c_spec in args.child:
+        child_specs = list(args.child or [])
+        if args.child_specs_env:
+            raw_specs = os.environ.get(args.child_specs_env, "")
+            child_specs.extend(line for line in raw_specs.splitlines() if line.strip())
+        if child_specs:
+            for c_spec in child_specs:
                 # maxsplit=3 keeps any ':' inside the password.
                 parts = c_spec.split(":", 3)
                 if len(parts) < 4 or len(parts[3]) < MIN_PASSWORD_LENGTH:

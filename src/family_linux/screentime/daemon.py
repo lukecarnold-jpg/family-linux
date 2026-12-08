@@ -208,9 +208,10 @@ class ScreenTimeDaemon:
             self.lock_or_terminate_user(username, reason)
             return
 
-        # Check warning alerts: one message per check, for the smallest threshold passed (when the
-        # time left drops past two thresholds at once, both used to be sent together)
+        # Check warning alerts: clear any threshold now above remaining (e.g. after reset-usage or a
+        # limit increase), then send one message per check for the smallest newly crossed threshold.
         warned = self._warned_thresholds.setdefault(username, set())
+        warned.difference_update({w for w in warned if remaining > w})
         crossed = [w for w in child.time_limits.warning_minutes if remaining <= w and w not in warned]
         if crossed:
             warn_min = min(crossed)
@@ -229,15 +230,25 @@ class ScreenTimeDaemon:
             )
 
     def run_loop(self, poll_interval_seconds: int = 60) -> None:
-        """Runs the daemon loop."""
-        print(f"[Family Linux] Screen time daemon started (interval: {poll_interval_seconds}s)")
+        """Runs the daemon loop, accruing whole elapsed minutes accurately across poll intervals."""
+        interval = max(1, int(poll_interval_seconds))
+        print(f"[Family Linux] Screen time daemon started (interval: {interval}s)")
+        accumulated = 0.0
+        last_tick = time.monotonic()
         try:
             while True:
+                now = time.monotonic()
+                # Cap elapsed delta to 2x interval so a suspend/resume jump does not over-charge.
+                elapsed = min(max(0.0, now - last_tick), float(interval * 2))
+                last_tick = now
+                accumulated += elapsed
+                minutes_step = int(accumulated // 60)
+                accumulated -= minutes_step * 60
                 try:
-                    self.check_and_enforce_cycle(active_minutes_step=poll_interval_seconds // 60 or 1)
+                    self.check_and_enforce_cycle(active_minutes_step=minutes_step)
                 except Exception as exc:  # noqa: BLE001 - e.g. a policy file being replaced; retry next cycle
                     print(f"[Family Linux] Screen time cycle failed: {exc}", file=sys.stderr)
-                time.sleep(poll_interval_seconds)
+                time.sleep(interval)
         except KeyboardInterrupt:
             print("[Family Linux] Screen time daemon stopped.")
 

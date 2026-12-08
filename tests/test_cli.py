@@ -51,6 +51,7 @@ def test_cli_user_add_disable_enable(test_ctl: FamilyCtl):
     policy = test_ctl.config_manager.load_policy()
     benny = next(c for c in policy.children if c.username == "benny")
     assert benny.enabled is False
+    assert ["loginctl", "terminate-user", "benny"] in test_ctl.adapter.executed_commands
 
     # Enable child
     args_en = argparse.Namespace(user_action="enable", username="benny")
@@ -200,3 +201,23 @@ def test_cli_remove_keeps_a_child_that_could_not_be_deleted(test_ctl: FamilyCtl,
         test_ctl.cmd_user(argparse.Namespace(user_action="remove", username="alice"))
     assert [c.username for c in test_ctl.config_manager.load_policy().children] == ["alice"]
     assert "Could not delete" in capsys.readouterr().err
+
+
+def test_cli_web_block_removes_matching_allowed_domain(test_ctl: FamilyCtl):
+    # Blocking a starter/allowed domain must remove it from allowed_domains, because allow beats block.
+    test_ctl.cmd_web(argparse.Namespace(web_action="allow", domain="pbskids.org", child="alice"))
+    assert "pbskids.org" in test_ctl.config_manager.load_policy().children[0].web_filter.allowed_domains
+
+    test_ctl.cmd_web(argparse.Namespace(web_action="block", domain="pbskids.org", child="alice"))
+    alice = test_ctl.config_manager.load_policy().children[0]
+    assert "pbskids.org" in alice.web_filter.blocked_domains
+    assert "pbskids.org" not in alice.web_filter.allowed_domains
+
+
+def test_cli_backup_restore_with_full_path_succeeds(test_ctl: FamilyCtl, tmp_path: Path):
+    backup = test_ctl.config_manager.create_backup("before_change")
+    test_ctl.cmd_web(argparse.Namespace(web_action="block", domain="extra.example", child="alice"))
+    # Passing a full path with slashes used to crash create_backup() during apply_policy().
+    test_ctl.cmd_backup(argparse.Namespace(backup_action="restore", file=str(backup)))
+    alice = test_ctl.config_manager.load_policy().children[0]
+    assert "extra.example" not in alice.web_filter.blocked_domains

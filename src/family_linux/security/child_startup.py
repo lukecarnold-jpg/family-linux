@@ -103,11 +103,12 @@ def _is_empty_dir(parent_fd: int, name: str) -> bool:
 
 
 def _set_aside(dir_fd: int, name: str) -> None:
-    target = f".{name}{DISABLED_SUFFIX}"
+    prefix = name if name.startswith(".") else f".{name}"
+    target = f"{prefix}{DISABLED_SUFFIX}"
     counter = 1
     while _lstat(dir_fd, target) is not None:
         counter += 1
-        target = f".{name}{DISABLED_SUFFIX}.{counter}"
+        target = f"{prefix}{DISABLED_SUFFIX}.{counter}"
     os.rename(name, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
 
 
@@ -135,10 +136,12 @@ def lock_path(parent_fd: int, name: str, kind: str, lock_owner: Optional[Tuple[i
         finally:
             os.close(fd)
     if current is not None:
-        if stat.S_ISDIR(current.st_mode):
-            _set_aside(parent_fd, name)
-        else:
+        if stat.S_ISLNK(current.st_mode):
             os.unlink(name, dir_fd=parent_fd)  # a link is removed, not its target
+        elif stat.S_ISDIR(current.st_mode) or (stat.S_ISREG(current.st_mode) and current.st_size > 0):
+            _set_aside(parent_fd, name)  # existing folders and non-empty files are kept aside, never deleted
+        else:
+            os.unlink(name, dir_fd=parent_fd)
     if kind == "file":
         fd = os.open(name, file_flags | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=parent_fd)
         mode = 0o644
@@ -241,7 +244,45 @@ def startup_locked(home_root: Path, username: str) -> Tuple[bool, str]:
     return True, f"{len(LOCKED_PATHS)} paths root-owned and immutable"
 
 
-def pam_main(environ: Optional[dict] = None, home_root: Path = Path("/home")) -> int:
+def _ensure_app_overrides_locked(
+    home_root: Path,
+    username: str,
+    policy_path: Optional[Path] = None,
+) -> Optional[str]:
+    """Ensures ~/.local/share/applications is root-owned and immutable; re-applies AppGuard if tampered.
+
+    A child who owns ~/.local/share can rename it aside during a session so hidden apps reappear and
+    approved apps lose their AppArmor wrapper. Re-checking at sign-in restores the locked overrides
+    before the desktop starts, and refuses sign-in if they cannot be restored.
+    """
+    ok, _ = child_dirs.overrides_locked(home_root, username)
+    if ok:
+        return None
+    from family_linux.config import PolicyConfigManager
+    from family_linux.security.app_guard import AppGuard
+    from family_linux.security.apparmor import AppArmorManager
+
+    try:
+        policy = PolicyConfigManager(policy_path).load_policy()
+    except OSError as exc:
+        return f"could not read policy to restore app overrides: {exc}"
+    child = next((c for c in policy.children if c.username == username), None)
+    if child is None:
+        return None
+    adapter = SystemAdapter()
+    guard = AppGuard(adapter)
+    confine = AppArmorManager(adapter).is_available()
+    guard.apply_child_desktop_filters(child, confine=confine, home_root=home_root)
+    ok, reason = child_dirs.overrides_locked(home_root, username)
+    return None if ok else reason
+
+
+def pam_main(
+    environ: Optional[dict] = None,
+    home_root: Path = Path("/home"),
+    policy_path: Optional[Path] = None,
+    check_overrides: bool = True,
+) -> int:
     """Entry point for pam_exec at a child's sign-in. Returns the exit status (0 lets them in)."""
     env = os.environ if environ is None else environ
     username = env.get("PAM_USER", "")
@@ -251,6 +292,10 @@ def pam_main(environ: Optional[dict] = None, home_root: Path = Path("/home")) ->
     if not username or owner is None:
         return 1
     locked, problems = lock_startup_paths(home_root, username, owner)
+    if check_overrides:
+        override_problem = _ensure_app_overrides_locked(home_root, username, policy_path=policy_path)
+        if override_problem:
+            problems.append(f".local/share/applications: {override_problem}")
     if problems:
         print(f"family-linux: sign-in files for {username} not locked: {'; '.join(problems)}", file=sys.stderr)
         return 1

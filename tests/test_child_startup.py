@@ -54,6 +54,7 @@ def test_an_existing_profile_is_emptied_and_an_autostart_folder_is_set_aside(tmp
     lock_startup_paths(home, "kid", child_owner=None, lock_owner=None)
 
     assert (home / "kid" / ".profile").read_text() == ""
+    assert (home / "kid" / ".profile.family-linux-disabled").read_text() == "konsole &\n"
     assert list(autostart.iterdir()) == []
     kept = home / "kid" / ".config" / ".autostart.family-linux-disabled" / "shell.desktop"
     assert kept.exists()  # set aside, not deleted
@@ -135,3 +136,42 @@ def test_relock_after_a_parent_folder_is_renamed(tmp_path, monkeypatch):
     assert child_startup.lock_startup_paths(tmp_path, "kid", me, lock_owner=me)[1] == []
     assert list((home / ".config" / "systemd" / "user").iterdir()) == []
     assert (home / ".config" / "systemd" / ".user.family-linux-disabled" / "evil.service").exists()
+
+
+def test_pam_hook_restores_app_overrides_when_share_was_renamed(tmp_path, monkeypatch):
+    from family_linux.config import PolicyConfigManager
+    from family_linux.models import FamilyPolicy, ParentAccount
+    from family_linux.security import child_startup
+
+    home = tmp_path / "home"
+    (home / "kid").mkdir(parents=True)
+    cfg = tmp_path / "policy.yaml"
+    PolicyConfigManager(cfg).save_policy(
+        FamilyPolicy(parent=ParentAccount("parent", "Parent"), children=[ChildAccount.create("kid", "Kid")])
+    )
+    me = (os.getuid(), os.getgid())
+    monkeypatch.setattr(child_startup.child_dirs, "child_owner", lambda u: me if u == "kid" else None)
+    monkeypatch.setattr(child_startup.child_dirs, "set_immutable", lambda fd, on: True)
+
+    # First check returns unlocked; after AppGuard re-applies, overrides_locked returns locked.
+    calls = {"restored": False}
+    monkeypatch.setattr(
+        child_startup.child_dirs,
+        "overrides_locked",
+        lambda root, u: (True, "ok") if calls["restored"] else (False, "missing"),
+    )
+
+    class FakeGuard:
+        def __init__(self, adapter):
+            pass
+
+        def apply_child_desktop_filters(self, child, confine=False, home_root=None):
+            calls["restored"] = True
+            return 1, 0
+
+    import family_linux.security.app_guard as ag
+    monkeypatch.setattr(ag, "AppGuard", FakeGuard)
+    monkeypatch.setattr(child_startup, "lock_startup_paths", lambda h, u, o: (len(LOCKED_PATHS), []))
+
+    assert child_startup.pam_main({"PAM_USER": "kid", "PAM_TYPE": "open_session"}, home_root=home, policy_path=cfg) == 0
+    assert calls["restored"] is True

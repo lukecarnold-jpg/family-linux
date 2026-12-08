@@ -12,6 +12,7 @@ import os
 import sys
 from typing import Optional, Tuple
 
+from family_linux.audit.logger import AuditLogger
 from family_linux.config import PolicyConfigManager
 from family_linux.screentime.tracker import ScreenTimeTracker
 
@@ -28,18 +29,22 @@ def check(username: str, config: Optional[PolicyConfigManager] = None, tracker: 
     return allowed, reason
 
 
-def pam_main(environ: Optional[dict] = None) -> int:
+def pam_main(environ: Optional[dict] = None, audit: Optional[AuditLogger] = None) -> int:
     """Exit status for pam_exec: 0 lets the child sign in."""
     env = os.environ if environ is None else environ
     username = env.get("PAM_USER", "")
     if not username:
         return 1
+    logger = audit or AuditLogger()
     try:
         allowed, reason = check(username)
     except Exception as exc:  # noqa: BLE001 - a child is refused rather than let in unchecked
+        logger.log("SIGN_IN_CHECK_FAILED", user=username, severity="ERROR", details={"error": str(exc)})
         print(f"family-linux: sign-in check failed for {username}: {exc}", file=sys.stderr)
         return 1
     if not allowed:
+        logger.log("SIGN_IN_REFUSED", user=username, severity="NOTICE", details={"reason": reason})
+        print(f"Sign-in not allowed right now: {reason}")
         print(f"family-linux: sign-in refused for {username}: {reason}", file=sys.stderr)
         return 1
     return 0

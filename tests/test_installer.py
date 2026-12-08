@@ -175,3 +175,34 @@ def test_interactive_parent_step_retries_until_password_complies(monkeypatch):
 
     assert wizard.parent is not None
     assert wizard.parent.password == "Long-Enough-Password1"
+
+
+def test_advanced_mode_dns_provider_applies_to_children():
+    wizard = InstallerWizard(dry_run=True, interactive=False)
+    wizard.mode = "advanced"
+    wizard.dns_provider = "cloudflare_family"
+    wizard.parent = ParentAccount("parent", "Parent Admin", password="SafePassword123!")
+    wizard.children.append(ChildAccount.create("kid1", "Kid One", age_tier=AgeTier.YOUNG_CHILD))
+
+    policy = wizard.run_step_9_validation()
+    assert policy.children[0].web_filter.dns_provider == "cloudflare_family"
+
+
+def test_non_interactive_env_vars_supply_passwords_without_cli_args(monkeypatch, tmp_path):
+    from family_linux.installer import wizard as wizard_module
+
+    policy_out = tmp_path / "policy.yaml"
+    monkeypatch.setenv("TEST_PARENT_PASS", "Correct-Horse-42")
+    monkeypatch.setenv("TEST_CHILD_SPECS", "kid1:Kid One:young_child:ChildSecret12\nkid2:Kid Two:teen:ChildSecret99\n")
+    monkeypatch.setattr("sys.argv", [
+        "family-installer", "--dry-run", "--non-interactive",
+        "--parent-pass-env", "TEST_PARENT_PASS",
+        "--child-specs-env", "TEST_CHILD_SPECS",
+        "--export-preseed", str(tmp_path / "preseed.cfg"),
+        "--export-policy", str(policy_out),
+    ])
+    with pytest.raises(SystemExit) as exc:
+        wizard_module.main()
+    assert exc.value.code == 0
+    saved = yaml.safe_load(policy_out.read_text())
+    assert [c["username"] for c in saved["children"]] == ["kid1", "kid2"]

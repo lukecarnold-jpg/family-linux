@@ -36,6 +36,11 @@ def render_service(python: str = sys.executable) -> str:
         # It only writes its usage file and the audit log; everything else is read-only.
         "ProtectSystem=full\n"
         "ProtectHome=read-only\n"
+        "PrivateTmp=yes\n"
+        "ProtectKernelModules=yes\n"
+        "ProtectKernelLogs=yes\n"
+        "ProtectControlGroups=yes\n"
+        "RestrictNamespaces=yes\n"
         "ReadOnlyPaths=-/etc/family-linux\n"  # "-": a missing folder does not stop the start
         "\n"
         "[Install]\n"

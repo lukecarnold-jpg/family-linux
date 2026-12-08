@@ -54,10 +54,17 @@ def valid_clock(value: str) -> bool:
 
 
 def normalise_domain(value: str) -> Optional[str]:
-    """Lower-cases and strips a typed website ("https://Example.com/page" -> "example.com")."""
+    """Lower-cases and strips a typed website ("https://Example.com/page" -> "example.com").
+
+    Also accepts TLD wildcards such as "*.adult" (matching the default blocklist rules).
+    """
     text = value.strip().lower()
     text = re.sub(r"^[a-z]+://", "", text).split("/", 1)[0].split(":", 1)[0]
-    return text if text and DOMAIN.match(text) and "." in text.lstrip("*.") else None
+    if not text or not DOMAIN.match(text):
+        return None
+    if text.startswith("*.") and len(text) > 2:
+        return text
+    return text if "." in text else None
 
 
 def approved_entries_for(app_id: str, approved: Sequence[str]) -> List[str]:
@@ -115,9 +122,12 @@ class FamilyCtlClient:
 
     # Accounts
 
-    def add_child(self, username: str, full_name: str, tier: str, password: str) -> Result:
+    def add_child(self, username: str, full_name: str, tier: str, password: str, starter_sites: bool = True) -> Result:
         # The password goes on standard input, never on the command line.
-        return self._run(["user", "add", username, "--name", full_name, "--tier", tier, "--password-stdin"], stdin=password + "\n")
+        cmd = ["user", "add", username, "--name", full_name, "--tier", tier, "--password-stdin"]
+        if not starter_sites:
+            cmd.append("--no-starter-sites")
+        return self._run(cmd, stdin=password + "\n")
 
     def set_enabled(self, username: str, enabled: bool) -> Result:
         return self._run(["user", "enable" if enabled else "disable", username])

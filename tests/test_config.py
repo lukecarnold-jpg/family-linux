@@ -59,3 +59,19 @@ def test_save_invalid_policy_raises(tmp_path: Path):
 
     with pytest.raises(ValueError, match="Policy validation failed"):
         mgr.save_policy(bad_policy)
+
+
+def test_backup_label_sanitizes_slashes_and_traversal(tmp_path: Path):
+    cfg_file = tmp_path / "policy.yaml"
+    mgr = PolicyConfigManager(config_path=cfg_file)
+    policy = FamilyPolicy(parent=ParentAccount(username="parent_admin", full_name="Parent", sudo_access=True))
+    mgr.save_policy(policy, reason="Initial")
+
+    # Slashes and .. in labels or restore reasons must stay inside backups/ and never raise.
+    b1 = mgr.create_backup("../../etc/evil")
+    assert b1.parent == mgr.backup_dir
+    assert ".." not in b1.name and "/" not in b1.name
+
+    saved = mgr.save_policy(policy, reason="Restored from /etc/family-linux/backups/policy.yaml")
+    assert saved == cfg_file
+    assert all(b.parent == mgr.backup_dir for b in mgr.list_backups())

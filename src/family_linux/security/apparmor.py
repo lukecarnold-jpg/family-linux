@@ -48,6 +48,14 @@ profile family-linux-child flags=(attach_disconnected, mediate_deleted) {
   deny dbus send bus=session path=/org/freedesktop/DBus
        interface=org.freedesktop.DBus
        member=UpdateActivationEnvironment,
+  deny dbus send bus=session
+       interface=org.kde.PlasmaShell
+       member={evaluateScript,evaluateScriptWithResult},
+  deny dbus send bus=session
+       interface=org.freedesktop.Application
+       member={Activate,Open,ActivateAction},
+  deny dbus send bus=session
+       interface=org.kde.KLauncher,
   network inet stream,
   network inet6 stream,
   network inet dgram,
@@ -117,7 +125,7 @@ profile family-linux-child flags=(attach_disconnected, mediate_deleted) {
   # os.system from reaching a shell.
   deny /{,usr/}bin/{,ba,da,z,fi}sh x,
   deny /{,usr/}bin/{rbash,ksh,tcsh,csh} x,
-  deny /{,usr/}bin/{gnome-terminal*,xterm,uxterm,konsole,kgx,xfce4-terminal,tilix,terminator,lxterminal,mate-terminal,rxvt*,st,alacritty,kitty,foot} x,
+  deny /{,usr/}bin/{gnome-terminal*,xterm,uxterm,konsole,yakuake,qterminal,ptyxis,kgx,xfce4-terminal,tilix,terminator,lxterminal,mate-terminal,rxvt*,st,alacritty,kitty,foot} x,
   deny /usr/libexec/gnome-terminal-* x,
 
   # Deny interpreters run as commands: python3 -c, perl -e and the like are a shell in all but
@@ -125,7 +133,7 @@ profile family-linux-child flags=(attach_disconnected, mediate_deleted) {
   deny /usr/bin/{python,python[0-9]*,perl,perl[0-9]*,ruby*,lua*,tclsh*,wish*,node,nodejs,php*,guile*,pwsh} x,
   # Deny the tools that ask the user's service manager or the session bus to start a program,
   # which would then run outside this profile.
-  deny /usr/bin/{systemd-run,systemctl,busctl,gdbus,dbus-send,qdbus*,dbus-update-activation-environment,kstart*} x,
+  deny /usr/bin/{systemd-run,systemctl,busctl,gdbus,dbus-send,qdbus*,dbus-update-activation-environment,kstart*,kioclient*,kde-open,krunner,plasmashell,pkcon} x,
 
   # Child home access, with file locks (Firefox locks its profile folder; without k it reported
   # that another copy was already running)
@@ -146,6 +154,7 @@ class AppArmorManager:
 
     def __init__(self, adapter: Optional[SystemAdapter] = None):
         self.adapter = adapter or SystemAdapter()
+        self.last_load_error: Optional[str] = None
 
     def is_available(self) -> bool:
         """Checks if AppArmor is supported on the running kernel."""
@@ -155,7 +164,8 @@ class AppArmorManager:
     def install_profile(self) -> Path:
         """Installs and reloads the child confinement AppArmor profile."""
         self.adapter.write_system_file(PROFILE_PATH, CHILD_SESSION_PROFILE, mode=0o644)
-        self.adapter.run_command(["apparmor_parser", "-r", str(PROFILE_PATH)])
+        res = self.adapter.run_command(["apparmor_parser", "-r", str(PROFILE_PATH)])
+        self.last_load_error = None if res.returncode == 0 else (res.stderr or res.stdout or f"exit {res.returncode}").strip()
         return PROFILE_PATH
 
     def get_status(self) -> str:

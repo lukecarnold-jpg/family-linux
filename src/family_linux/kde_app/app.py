@@ -46,7 +46,7 @@ from family_linux.kde_app.backend import (
     valid_clock,
     valid_username,
 )
-from family_linux.models import ALWAYS_BLOCKED_COMMANDS, MIN_PASSWORD_LENGTH
+from family_linux.models import ALWAYS_BLOCKED_COMMANDS, APP_FAMILIES, MIN_PASSWORD_LENGTH
 
 APP_ID = "org.familylinux.Parent"
 TIERS = [("young_child", "Under 10"), ("pre_teen", "10 to 13"), ("teen", "14 and over")]
@@ -101,11 +101,11 @@ class FamilyControlsWindow(QMainWindow):
         self.bridge = _Bridge(self)
         self.bridge.finished.connect(self._deliver)
 
-        toolbar = QToolBar("Family")
-        toolbar.setMovable(False)
-        toolbar.addAction("Add a child", self.show_add_child)
-        toolbar.addAction("Refresh", self.refresh)
-        self.addToolBar(toolbar)
+        self.toolbar = QToolBar("Family")
+        self.toolbar.setMovable(False)
+        self.toolbar.addAction("Add a child", self.show_add_child)
+        self.toolbar.addAction("Refresh", self.refresh)
+        self.addToolBar(self.toolbar)
 
         self.child_list = QListWidget()
         self.child_list.setMinimumWidth(240)
@@ -125,9 +125,20 @@ class FamilyControlsWindow(QMainWindow):
 
     # Background calls
 
+    def _set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        self.toolbar.setEnabled(not busy)
+        if self.centralWidget() is not None:
+            self.centralWidget().setEnabled(not busy)
+
     def run(self, work: Callable[[], object], done: Callable[[object], None]) -> None:
-        """Runs work() off the window's thread and calls done() with its result on that thread."""
-        self.busy = True
+        """Runs work() off the window's thread and calls done() with its result on that thread.
+
+        Ignores overlapping calls while another family-ctl command is already in progress.
+        """
+        if self.busy:
+            return
+        self._set_busy(True)
 
         def worker() -> None:
             try:
@@ -139,7 +150,7 @@ class FamilyControlsWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def _deliver(self, done: Callable[[object], None], outcome: object) -> None:
-        self.busy = False
+        self._set_busy(False)
         done(outcome)
 
     def change(self, work: Callable[[], Result]) -> None:
@@ -341,10 +352,10 @@ class FamilyControlsWindow(QMainWindow):
                 note.setEnabled(False)
                 apps_layout.addWidget(note)
                 continue
-            switch = QCheckBox(name)
+            switch = QCheckBox(name.replace("&", "&&"))
             switch.setToolTip(app_id)
             switch.setChecked(bool(approved_entries_for(app_id, approved)))
-            switch.toggled.connect(lambda on, a=app_id: self.toggle_app(username, a, on, approved))
+            switch.toggled.connect(lambda on, a=app_id, w=switch: self.toggle_app(username, a, on, approved, w))
             apps_layout.addWidget(switch)
         layout.addWidget(apps)
 
@@ -383,11 +394,30 @@ class FamilyControlsWindow(QMainWindow):
         edit.clear()
         self.change(lambda: action(domain))
 
-    def toggle_app(self, username: str, app_id: str, active: bool, approved: list) -> None:
+    def toggle_app(self, username: str, app_id: str, active: bool, approved: list, switch: Optional[QCheckBox] = None) -> None:
         if active:
             self.change(lambda: self.client.approve_app(username, app_id))
-        else:
-            self.change(lambda: self.client.revoke_app(username, app_id, approved))
+            return
+        entries = approved_entries_for(app_id, approved)
+        family_entries = [e for e in entries if e.lower() in APP_FAMILIES and e.lower() != app_id.lower()]
+        if family_entries:
+            box = QMessageBox(
+                QMessageBox.Icon.Question,
+                f"Hide all {family_entries[0].capitalize()} apps?",
+                f"Turning this off removes the '{family_entries[0]}' approval and hides every {family_entries[0].capitalize()} program for this child.",
+                parent=self,
+            )
+            cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            hide = box.addButton("Hide all", QMessageBox.ButtonRole.AcceptRole)
+            box.setDefaultButton(cancel)
+            box.exec()
+            if box.clickedButton() is not hide:
+                if switch is not None:
+                    switch.blockSignals(True)
+                    switch.setChecked(True)
+                    switch.blockSignals(False)
+                return
+        self.change(lambda: self.client.revoke_app(username, app_id, approved))
 
     def confirm_remove(self, c: dict) -> None:
         box = QMessageBox(QMessageBox.Icon.Warning, f"Remove {c['full_name']}?",
@@ -418,12 +448,19 @@ class AddChildDialog(QDialog):
         self.tier.setCurrentIndex(1)
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.starter_sites = QCheckBox("Pre-fill starter websites for this age")
+        self.starter_sites.setChecked(True)
+        self.error_label = QLabel("")
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet("color: #c01c28; font-weight: bold;")
+        self.error_label.hide()
 
         form = QFormLayout()
         form.addRow("Name", self.full_name)
         form.addRow("Username", self.username)
         form.addRow("Age", self.tier)
         form.addRow("Password", self.password)
+        form.addRow("", self.starter_sites)
         note = QLabel(f"The password needs at least {MIN_PASSWORD_LENGTH} characters.")
         note.setWordWrap(True)
 
@@ -440,22 +477,36 @@ class AddChildDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(note)
+        layout.addWidget(self.error_label)
         layout.addLayout(buttons)
+
+    def _show_error(self, message: str) -> None:
+        self.error_label.setText(message)
+        self.error_label.show()
 
     def submit(self) -> None:
         username = self.username.text().strip()
         full_name = self.full_name.text().strip() or username.capitalize()
         password = self.password.text()
         if not valid_username(username):
-            self.window.statusBar().showMessage("Usernames are 3 to 32 lower-case letters, numbers, '_' or '-'.", 6000)
+            self._show_error("Usernames are 3 to 32 lower-case letters, numbers, '_' or '-'.")
+            return
+        policy = (self.window.state or {}).get("policy", {})
+        existing = {c["username"] for c in policy.get("children", [])}
+        parent_user = policy.get("parent", {}).get("username")
+        if parent_user:
+            existing.add(parent_user)
+        if username in existing:
+            self._show_error(f"The username '{username}' is already in use.")
             return
         if len(password) < MIN_PASSWORD_LENGTH:
-            self.window.statusBar().showMessage(f"The password needs at least {MIN_PASSWORD_LENGTH} characters.", 6000)
+            self._show_error(f"The password needs at least {MIN_PASSWORD_LENGTH} characters.")
             return
         tier = TIERS[self.tier.currentIndex()][0]
+        starter = self.starter_sites.isChecked()
         self.accept()
         self.window.selected = username
-        self.window.change(lambda: self.window.client.add_child(username, full_name, tier, password))
+        self.window.change(lambda: self.window.client.add_child(username, full_name, tier, password, starter_sites=starter))
 
 
 def main(argv: Optional[list] = None) -> int:

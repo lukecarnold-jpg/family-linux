@@ -52,13 +52,14 @@ class BrowserPolicyManager:
                 "Default": not web_filter.disable_extensions_install
             },
             "SearchSuggestEnabled": True,
+            "DNSOverHTTPS": {"Enabled": False, "Locked": True},
             "Preferences": {
-                "browser.urlbar.suggest.searches": True,
-                "network.trr.mode": 5,  # Disable DoH to preserve local parent DNS filtering
+                "browser.urlbar.suggest.searches": {"Value": True, "Status": "locked"},
+                "network.trr.mode": {"Value": 5, "Status": "locked"},  # Disable DoH to preserve local parent DNS filtering
                 # Encrypted Client Hello hides the site name the child's filter checks, so the
                 # filter refuses those connections; with it off, those sites load.
-                "network.dns.echconfig.enabled": False,
-                "network.dns.http3_echconfig.enabled": False,
+                "network.dns.echconfig.enabled": {"Value": False, "Status": "locked"},
+                "network.dns.http3_echconfig.enabled": {"Value": False, "Status": "locked"},
             },
             # A proxy on a port the filter does not watch would carry every site past it
             "Proxy": {"Mode": "none", "Locked": True},

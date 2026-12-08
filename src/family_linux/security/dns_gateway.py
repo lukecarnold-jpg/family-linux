@@ -17,6 +17,8 @@ Stdlib only, so it runs on a stock Debian install with no extra packages.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import ipaddress
 import json
 import os
 import re
@@ -30,6 +32,8 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+from family_linux.config import file_lock
+
 BLOCK_IPV4 = b"\x00\x00\x00\x00"
 DNS_PORT = 53
 UDP_LIMIT = 4096
@@ -38,6 +42,23 @@ UDP_TIMEOUT = 3.0
 
 # What a blocking resolver answers with; never added to a child's allow list.
 UNSPECIFIED_ADDRESSES = frozenset({"0.0.0.0", "::"})
+BLOCK_SINKHOLE_ADDRESSES = frozenset({"0.0.0.0", "::", "127.0.0.1", "::1"})
+
+
+def is_public_address(address: str) -> bool:
+    """True only for globally routable unicast addresses.
+
+    Rejects 0.0.0.0, ::, loopback (127.0.0.0/8, ::1), link-local (169.254.0.0/16, fe80::/10),
+    private LAN (RFC1918, ULA, CGNAT), multicast, and reserved ranges so DNS rebinding cannot
+    let the root-owned proxy reach localhost or home-network devices (routers, NAS, printers).
+    """
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
 
 RCODE_FORMERR = 1
 RCODE_SERVFAIL = 2
@@ -139,16 +160,21 @@ def error_response(query: bytes, rcode: int) -> bytes:
 # usual name, so the browser shows the normal address bar and only filtered results come back. It
 # works in every browser and with every DNS provider (Firefox and Falkon have no SafeSearch policy).
 SAFE_SEARCH_TARGETS = {
+    "bing.com": "strict.bing.com",
     "www.bing.com": "strict.bing.com",
     "duckduckgo.com": "safe.duckduckgo.com",
     "www.duckduckgo.com": "safe.duckduckgo.com",
+    "html.duckduckgo.com": "safe.duckduckgo.com",
+    "lite.duckduckgo.com": "safe.duckduckgo.com",
+    "start.duckduckgo.com": "safe.duckduckgo.com",
     "www.youtube.com": "restrict.youtube.com",
     "m.youtube.com": "restrict.youtube.com",
+    "music.youtube.com": "restrict.youtube.com",
     "youtubei.googleapis.com": "restrict.youtube.com",
     "youtube.googleapis.com": "restrict.youtube.com",
     "www.youtube-nocookie.com": "restrict.youtube.com",
 }
-GOOGLE_SEARCH = re.compile(r"^www\.google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$")
+GOOGLE_SEARCH = re.compile(r"^(?:www\.|images\.|encrypted\.)?google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$")
 QTYPE_A = 1
 QTYPE_AAAA = 28
 
@@ -247,8 +273,11 @@ class RequestLog:
         with self._lock:
             if not self._pending:
                 return
+            pending = self._pending
+            self._pending = {}
+        with file_lock(self.path):
             merged = load_requests(self.path)
-            for child, names in self._pending.items():
+            for child, names in pending.items():
                 bucket = merged.setdefault(child, {})
                 for name, entry in names.items():
                     existing = bucket.setdefault(name, {"count": 0, "reason": entry["reason"], "last_seen": ""})
@@ -259,8 +288,7 @@ class RequestLog:
                 if len(bucket) > MAX_REQUESTS_PER_CHILD:
                     newest = sorted(bucket.items(), key=lambda item: str(item[1].get("last_seen", "")), reverse=True)
                     merged[child] = dict(newest[:MAX_REQUESTS_PER_CHILD])
-            self._pending.clear()
-        _write_private(self.path, merged)
+            _write_private(self.path, merged)
 
 
 MAX_REQUESTS_PER_CHILD = 200
@@ -287,10 +315,12 @@ def load_requests(path: Path) -> Dict[str, Dict[str, Dict[str, object]]]:
 
 
 def clear_request(path: Path, child: str, name: str) -> None:
-    requests = load_requests(path)
-    if name in requests.get(child, {}):
-        del requests[child][name]
-        _write_private(Path(path), requests)
+    target = Path(path)
+    with file_lock(target):
+        requests = load_requests(target)
+        if name in requests.get(child, {}):
+            del requests[child][name]
+            _write_private(target, requests)
 
 
 def _skip_name(packet: bytes, pos: int) -> int:
@@ -519,15 +549,16 @@ class ChildResolver:
         if reply is None:
             return error_response(query, RCODE_SERVFAIL)
 
-        addresses = [(a, ttl) for a, ttl in parse_answer_addresses(reply) if a not in UNSPECIFIED_ADDRESSES]
+        raw_addresses = parse_answer_addresses(reply)
+        addresses = [(a, ttl) for a, ttl in raw_addresses if is_public_address(a)]
         if decision == "default" and len(reply) >= 4:
             if (reply[3] & 0x0F) == RCODE_NXDOMAIN:
                 self.log.record(self.username, name, "not resolved by family filter")
-            elif not addresses and parse_answer_addresses(reply):
-                # Some family services block by answering 0.0.0.0 rather than "no such name".
+            elif not addresses and any(a in BLOCK_SINKHOLE_ADDRESSES for a, _ in raw_addresses):
+                # Some family services block by answering 0.0.0.0 or 127.0.0.1 rather than NXDOMAIN.
                 self.log.record(self.username, name, "blocked by family filter")
-        # Only answers the parent allowed (directly or by default) reach this point, so only their
-        # addresses and names become reachable. Blocked answers never do, and neither does 0.0.0.0.
+        # Only public addresses from answers the parent allowed reach this point. Blocked answers,
+        # 0.0.0.0, loopback, and private LAN addresses are never learned.
         if addresses:
             if self.allow_list is not None:
                 self.allow_list.add(addresses)
@@ -546,6 +577,9 @@ class ChildResolver:
         return reply
 
 
+MAX_DNS_WORKERS = 64
+
+
 def _serve_udp(host: str, port: int, resolver: ChildResolver, family: int = socket.AF_INET) -> None:
     sock = socket.socket(family, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -554,11 +588,15 @@ def _serve_udp(host: str, port: int, resolver: ChildResolver, family: int = sock
     sock.bind((host, port))
 
     def handle(query: bytes, addr) -> None:
-        sock.sendto(resolver.answer(query), addr)
+        try:
+            sock.sendto(resolver.answer(query), addr)
+        except OSError:
+            pass
 
-    while True:
-        query, addr = sock.recvfrom(UDP_LIMIT)
-        threading.Thread(target=handle, args=(query, addr), daemon=True).start()
+    with ThreadPoolExecutor(max_workers=MAX_DNS_WORKERS) as pool:
+        while True:
+            query, addr = sock.recvfrom(UDP_LIMIT)
+            pool.submit(handle, query, addr)
 
 
 def _serve_tcp(host: str, port: int, resolver: ChildResolver, family: int = socket.AF_INET) -> None:
@@ -575,14 +613,15 @@ def _serve_tcp(host: str, port: int, resolver: ChildResolver, family: int = sock
             try:
                 size = struct.unpack("!H", _recv_exact(conn, 2))[0]
                 query = _recv_exact(conn, size)
+                reply = resolver.answer(query, tcp=True)
+                conn.sendall(struct.pack("!H", len(reply)) + reply)
             except OSError:
                 return
-            reply = resolver.answer(query, tcp=True)
-            conn.sendall(struct.pack("!H", len(reply)) + reply)
 
-    while True:
-        conn, _ = listener.accept()
-        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+    with ThreadPoolExecutor(max_workers=MAX_DNS_WORKERS) as pool:
+        while True:
+            conn, _ = listener.accept()
+            pool.submit(handle, conn)
 
 
 def _listen(target: Callable, address: str, port: int, args: tuple, family: int) -> None:
@@ -629,12 +668,14 @@ def run(config: dict, config_path: Optional[Path] = None) -> None:
     host = config.get("listen_address", "127.0.0.1")
     threads = []
     by_name: Dict[str, tuple] = {}
+    stores_to_prune = []
     for child in config["children"]:
         rules = DomainRules(child.get("blocked", []), child.get("allowed", []))
         learned_addresses = tls_proxy.LearnedAddresses()
         learned_names = tls_proxy.LearnedNames()
         learned_ech = tls_proxy.LearnedEchConfigs()
         name_addresses = tls_proxy.LearnedNameAddresses()
+        stores_to_prune.extend((learned_addresses, learned_names, learned_ech, name_addresses))
         resolver = ChildResolver(
             username=child["username"],
             rules=rules,
@@ -673,16 +714,26 @@ def run(config: dict, config_path: Optional[Path] = None) -> None:
                 thread.start()
                 threads.append(thread)
 
+    reload_event = threading.Event()
     if config_path is not None:
-        # systemctl reload: new website rules take effect without a restart, so children keep the
-        # addresses and names they have already looked up (a restart cleared them for everyone).
-        signal.signal(signal.SIGHUP, lambda *_: reload_rules(config_path, by_name))
+        # Signal handler only sets an event; doing file I/O or print inside a signal handler can
+        # raise RuntimeError (reentrant buffered I/O) or deadlock with the main loop.
+        signal.signal(signal.SIGHUP, lambda *_: reload_event.set())
     print(f"[Family Linux] DNS gateway serving {len(config['children'])} child account(s)", flush=True)
     interval = float(config.get("flush_seconds", 30))
+    next_flush = time.monotonic() + interval
     try:
         while True:
-            time.sleep(interval)
-            log.flush()
+            wait_for = max(0.0, next_flush - time.monotonic())
+            if reload_event.wait(timeout=wait_for):
+                reload_event.clear()
+                if config_path is not None:
+                    reload_rules(config_path, by_name)
+            if time.monotonic() >= next_flush:
+                log.flush()
+                for store in stores_to_prune:
+                    store.prune()
+                next_flush = time.monotonic() + interval
     except KeyboardInterrupt:
         log.flush()
 

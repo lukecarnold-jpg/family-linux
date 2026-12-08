@@ -78,7 +78,12 @@ class AuditLogger:
         if not self.dry_run:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             if not self.log_path.exists():
-                self.log_path.touch(mode=0o640)
+                fd = os.open(str(self.log_path), os.O_WRONLY | os.O_CREAT, 0o600)
+                os.close(fd)
+                try:
+                    os.chmod(self.log_path, 0o600)
+                except OSError:
+                    pass
 
     def log(
         self,
@@ -106,6 +111,25 @@ class AuditLogger:
 
         return record
 
+    @staticmethod
+    def _iter_lines_reversed(path: Path, chunk_size: int = 8192):
+        """Yields lines from the end of the file without loading the entire log into memory."""
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            pos = f.tell()
+            pending = b""
+            while pos > 0:
+                read_size = min(chunk_size, pos)
+                pos -= read_size
+                f.seek(pos)
+                data = f.read(read_size) + pending
+                parts = data.split(b"\n")
+                pending = parts[0]
+                for part in reversed(parts[1:]):
+                    yield part.decode("utf-8", errors="replace")
+            if pending:
+                yield pending.decode("utf-8", errors="replace")
+
     def get_records(
         self,
         limit: int = 100,
@@ -118,10 +142,7 @@ class AuditLogger:
 
         records: List[AuditRecord] = []
         try:
-            with open(self.log_path, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-
-            for line in reversed(lines):
+            for line in self._iter_lines_reversed(self.log_path):
                 if not line.strip():
                     continue
                 rec = AuditRecord.from_json(line)

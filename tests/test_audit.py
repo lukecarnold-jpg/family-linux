@@ -64,3 +64,17 @@ def test_audit_log_is_rotated_by_the_apply():
     text = adapter.simulated_files[str(LOGROTATE_PATH)]
     assert text == render_logrotate()
     assert "/var/log/family-linux/audit.log {" in text and "rotate 52" in text and "create 0600 root root" in text
+
+
+def test_audit_logger_reads_large_log_from_end_and_sets_0600(tmp_path: Path):
+    import os
+
+    log_file = tmp_path / "audit.log"
+    logger = AuditLogger(log_path=log_file)
+    # Write >16 KiB so the reverse chunked reader spans multiple chunks.
+    for i in range(200):
+        logger.log("TEST_EVENT", user=f"user{i}", details={"payload": "x" * 100, "index": i})
+
+    assert (log_file.stat().st_mode & 0o777) == 0o600
+    recent = logger.get_records(limit=5)
+    assert [r.details["index"] for r in recent] == [199, 198, 197, 196, 195]
